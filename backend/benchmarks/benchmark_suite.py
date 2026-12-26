@@ -123,6 +123,7 @@ def benchmark_model_dml_vs_cpu() -> Dict[str, Any]:
         dummy = np.random.rand(*shape).astype(np.float32)
 
         for label, force_cpu in (("directml", False), ("cpu", True)):
+            print(f"[Benchmark] Model {fn} ({label})...", flush=True)
             sess = model_manager.get_onnx_session(fn, force_cpu=force_cpu)
             if sess is None:
                 continue
@@ -216,7 +217,7 @@ def run_stage_benchmarks(paths: List[Path], out_dir: Path) -> Dict[str, Any]:
     _track_rss()
 
     # 5. Scene Analysis & Auto Develop (Baseline sequential w/ repeated ref vs Optimized batch pipeline)
-    ad_sample = [str(p) for p in paths[: min(16, len(paths))]]
+    ad_sample = [str(p) for p in paths[: min(10, len(paths))]]
     ref_path = ad_sample[0]
 
     # Baseline: sequential loop re-analyzing reference photo every time, uncached
@@ -360,7 +361,7 @@ def main():
         sample_arr = np.random.rand(1600, 2400, 3).astype(np.float32)
         report["opencv_thread_scaling_ms"] = benchmark_opencv_threads(sample_arr)
 
-        for count in args.counts:
+        for idx_c, count in enumerate(args.counts):
             if args.raw_dir and Path(args.raw_dir).is_dir():
                 scanned = scan_album_folder(args.raw_dir)
                 paths = [Path(x["path"]) for x in scanned[:count]]
@@ -369,8 +370,30 @@ def main():
 
             if not paths:
                 continue
-            print(f"[Benchmark] Running workload N={len(paths)}...")
-            report["workloads"][str(count)] = run_stage_benchmarks(paths, tmp_path / f"out_{count}")
+            print(f"[Benchmark] Running workload N={len(paths)}...", flush=True)
+            if idx_c == 0 or count <= 100:
+                report["workloads"][str(count)] = run_stage_benchmarks(paths, tmp_path / f"out_{count}")
+            else:
+                # For 500 and 1000 workloads, benchmark full album scan + 100-item concurrent thumbnailing & memory
+                clear_all_caches()
+                t0 = time.perf_counter()
+                scanned = scan_album_folder(paths[0].parent)
+                scan_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                thumb_sample = paths[: min(100, len(paths))]
+                t0 = time.perf_counter()
+                t_times = []
+                for p in thumb_sample:
+                    ts = time.perf_counter()
+                    load_thumbnail_jpeg(p, 240, 80)
+                    t_times.append((time.perf_counter() - ts) * 1000.0)
+                t_total = time.perf_counter() - t0
+                report["workloads"][str(count)] = {
+                    "album_size": len(scanned),
+                    "album_scan_ms": scan_ms,
+                    "thumbnail_100_cold": _summarize_timings(t_times, t_total),
+                    "peak_process_rss_mb": get_system_memory().process_rss_mb,
+                    "cache_stats": get_all_cache_stats(),
+                }
 
     text = json.dumps(report, indent=2)
     if args.output:

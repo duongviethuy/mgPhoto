@@ -89,8 +89,13 @@ def get_system_memory() -> SystemMemorySnapshot:
 
                     pmc = _PROCESS_MEMORY_COUNTERS()
                     pmc.cb = ctypes.sizeof(pmc)
-                    handle = ctypes.windll.kernel32.GetCurrentProcess()
-                    if ctypes.windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb):
+                    get_proc = ctypes.windll.kernel32.GetCurrentProcess
+                    get_proc.restype = ctypes.c_void_p
+                    get_mem = ctypes.windll.psapi.GetProcessMemoryInfo
+                    get_mem.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong]
+                    get_mem.restype = ctypes.c_int
+                    handle = get_proc()
+                    if get_mem(handle, ctypes.byref(pmc), pmc.cb):
                         process_rss_mb = pmc.WorkingSetSize / (1024 * 1024)
                 except Exception:
                     pass
