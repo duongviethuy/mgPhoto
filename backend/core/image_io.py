@@ -1,40 +1,37 @@
-"""Image and Camera RAW loading, thumbnail extraction, and proxy caching."""
+"""Image and Camera RAW loading, thumbnail extraction, and byte-budgeted proxy caching.
+
+Delegates all RAW/image decoding to the centralized `raw_decoder.decode_raw()` engine
+and backs caches with thread-safe `ByteBudgetLRUCache` instances keyed by full file identity.
+"""
 
 from __future__ import annotations
 
-import io
-import os
-from collections import OrderedDict
+import threading
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
-from PIL import Image, ImageOps
 
-try:
-    import rawpy
-except ImportError:
-    rawpy = None
-
-RAW_EXTENSIONS = {
-    ".cr2",
-    ".cr3",
-    ".nef",
-    ".arw",
-    ".dng",
-    ".raf",
-    ".orf",
-    ".rw2",
-    ".pef",
-    ".srw",
-}
-STD_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp"}
-SUPPORTED_EXTENSIONS = RAW_EXTENSIONS | STD_EXTENSIONS
-
-
-def is_raw_file(path: str | Path) -> bool:
-    return Path(path).suffix.lower() in RAW_EXTENSIONS
+from core.cache_manager import (
+    ByteBudgetLRUCache,
+    analysis_proxy_cache,
+    preview_proxy_cache,
+    thumbnail_cache,
+)
+from core.raw_decoder import (
+    RAW_EXTENSIONS,
+    STD_EXTENSIONS,
+    SUPPORTED_EXTENSIONS,
+    FileIdentity,
+    ImageMetadata,
+    RawDecodeProfile,
+    RawDecodeResult,
+    RawQualityMode,
+    decode_raw,
+    extract_image_metadata,
+    is_raw_file,
+)
 
 
 def _entry_to_photo_item(entry: Path) -> Dict:
@@ -47,6 +44,7 @@ def _entry_to_photo_item(entry: Path) -> Dict:
         "is_raw": is_raw_file(entry),
         "size_bytes": stat.st_size,
         "mtime": stat.st_mtime,
+        "mtime_ns": stat.st_mtime_ns,
     }
 
 
@@ -75,10 +73,55 @@ def scan_album_folder(folder_path: str | Path) -> List[Dict]:
     if not root.exists() or not root.is_dir():
         return []
     items: List[Dict] = []
-    for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
-        if entry.is_file() and entry.suffix.lower() in SUPPORTED_EXTENSIONS:
-            items.append(_entry_to_photo_item(entry))
+    # os.scandir is faster than Path.iterdir() + stat() on Windows NTFS for 1000+ RAW files
+    with root.open() if False else _scandir_safe(root) as entries:
+        valid = []
+        for entry in entries:
+            try:
+                if not entry.is_file():
+                    continue
+                ext = Path(entry.name).suffix.lower()
+                if ext not in SUPPORTED_EXTENSIONS:
+                    continue
+                st = entry.stat()
+                resolved = str(Path(entry.path).resolve())
+                valid.append(
+                    (
+                        entry.name.lower(),
+                        {
+                            "id": resolved,
+                            "name": entry.name,
+                            "path": resolved,
+                            "ext": ext.lstrip("."),
+                            "is_raw": ext in RAW_EXTENSIONS,
+                            "size_bytes": st.st_size,
+                            "mtime": st.st_mtime,
+                            "mtime_ns": st.st_mtime_ns,
+                        },
+                    )
+                )
+            except OSError:
+                continue
+        valid.sort(key=lambda x: x[0])
+        items = [x[1] for x in valid]
     return items
+
+
+class _scandir_safe:
+    def __init__(self, root: Path):
+        self._root = root
+        self._it = None
+
+    def __enter__(self):
+        import os
+
+        self._it = os.scandir(self._root)
+        return self._it
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if self._it is not None:
+            self._it.close()
+        return False
 
 
 def discover_sub_albums(folder_path: str | Path) -> List[Dict]:
@@ -109,106 +152,122 @@ def discover_sub_albums(folder_path: str | Path) -> List[Dict]:
     return sub_albums
 
 
-class ProxyCache:
-    """LRU cache for decoded float32 RGB proxy images (fast slider previews)."""
-
-    def __init__(self, max_items: int = 24):
-        self._cache: OrderedDict[Tuple[str, int], np.ndarray] = OrderedDict()
-        self._max_items = max_items
-
-    def get(self, key: Tuple[str, int]) -> Optional[np.ndarray]:
-        if key in self._cache:
-            self._cache.move_to_end(key)
-            return self._cache[key]
-        return None
-
-    def put(self, key: Tuple[str, int], value: np.ndarray) -> None:
-        self._cache[key] = value
-        self._cache.move_to_end(key)
-        while len(self._cache) > self._max_items:
-            self._cache.popitem(last=False)
-
-    def clear(self) -> None:
-        self._cache.clear()
+# Backward-compatible alias for ProxyCache
+ProxyCache = ByteBudgetLRUCache
+proxy_cache = preview_proxy_cache
 
 
-proxy_cache = ProxyCache(max_items=24)
+def load_image_with_profile(
+    path: str | Path,
+    profile: RawDecodeProfile | str = RawDecodeProfile.PREVIEW,
+    target_size: Optional[int | Tuple[int, int]] = None,
+    output_bit_depth: int = 32,
+    quality_mode: RawQualityMode | str = RawQualityMode.BALANCED,
+    *,
+    use_cache: bool = True,
+    extract_metadata: bool = False,
+    cancel_event: Optional[threading.Event] = None,
+) -> RawDecodeResult:
+    """Decode an image using the centralized RAW profile engine with byte-budgeted caching."""
+    prof = RawDecodeProfile(profile) if isinstance(profile, str) else profile
+    qmode = RawQualityMode(quality_mode) if isinstance(quality_mode, str) else quality_mode
+    fid = FileIdentity.from_path(path)
 
+    cache: Optional[ByteBudgetLRUCache] = None
+    if use_cache and prof == RawDecodeProfile.PREVIEW:
+        cache = preview_proxy_cache
+    elif use_cache and prof == RawDecodeProfile.AI_ANALYSIS:
+        cache = analysis_proxy_cache
 
-def _resize_long_edge(img: np.ndarray, max_edge: int) -> np.ndarray:
-    h, w = img.shape[:2]
-    longest = max(h, w)
-    if max_edge <= 0 or longest <= max_edge:
-        return img
-    scale = max_edge / float(longest)
-    new_w = max(1, int(round(w * scale)))
-    new_h = max(1, int(round(h * scale)))
-    return cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
+    cache_key = (fid, prof.value, target_size, output_bit_depth, qmode.value)
+    if cache is not None and not extract_metadata:
+        cached = cache.get(cache_key, copy_array=True)
+        if cached is not None:
+            h, w = cached.shape[:2]
+            return RawDecodeResult(
+                image=cached,
+                width=w,
+                height=h,
+                profile=prof,
+                quality_mode=qmode,
+                output_bit_depth=output_bit_depth,
+                decode_ms=0.0,
+                memory_bytes=int(cached.nbytes),
+                metadata=ImageMetadata(width=w, height=h, is_raw=is_raw_file(fid.path)),
+            )
+
+    res = decode_raw(
+        fid.path,
+        profile=prof,
+        target_size=target_size,
+        output_bit_depth=output_bit_depth,
+        quality_mode=qmode,
+        extract_metadata=extract_metadata,
+        cancel_event=cancel_event,
+    )
+
+    # Only cache bounded proxies (never cache full-resolution export arrays!)
+    if cache is not None and prof != RawDecodeProfile.FULL_EXPORT:
+        cache.put(cache_key, res.image)
+        res.image = res.image.copy()
+
+    return res
 
 
 def load_image_rgb_float(
     path: str | Path,
     max_edge: int = 0,
     use_cache: bool = True,
+    *,
+    profile: Optional[RawDecodeProfile | str] = None,
+    quality_mode: RawQualityMode | str = RawQualityMode.BALANCED,
+    cancel_event: Optional[threading.Event] = None,
 ) -> np.ndarray:
-    """Load an image (JPEG/PNG/RAW) as RGB float32 in [0.0, 1.0]."""
-    resolved = str(Path(path).resolve())
-    cache_key = (resolved, max_edge)
-    if use_cache and max_edge > 0:
-        cached = proxy_cache.get(cache_key)
-        if cached is not None:
-            return cached.copy()
-
-    if is_raw_file(resolved):
-        if rawpy is None:
-            raise RuntimeError("Thư viện rawpy chưa được cài đặt để đọc ảnh RAW.")
-        with rawpy.imread(resolved) as raw:
-            # half_size=True for proxy speeds up RAW decode by 4x!
-            half = max_edge > 0 and max_edge <= 2000
-            rgb16 = raw.postprocess(
-                use_camera_wb=True,
-                no_auto_bright=True,
-                output_bps=16,
-                half_size=half,
-                output_color=rawpy.ColorSpace.sRGB,
-            )
-            img = rgb16.astype(np.float32) / 65535.0
+    """Backward-compatible loader returning RGB float32 in [0.0, 1.0]."""
+    if profile is None:
+        if max_edge <= 0:
+            prof = RawDecodeProfile.FULL_EXPORT
+        elif max_edge <= 512:
+            prof = RawDecodeProfile.AI_ANALYSIS
+        else:
+            prof = RawDecodeProfile.PREVIEW
     else:
-        with Image.open(resolved) as pil_img:
-            pil_img = ImageOps.exif_transpose(pil_img)
-            if pil_img.mode != "RGB":
-                pil_img = pil_img.convert("RGB")
-            img = np.asarray(pil_img, dtype=np.float32) / 255.0
+        prof = RawDecodeProfile(profile) if isinstance(profile, str) else profile
 
-    if max_edge > 0:
-        img = _resize_long_edge(img, max_edge)
-
-    img = np.ascontiguousarray(np.clip(img, 0.0, 1.0), dtype=np.float32)
-    if use_cache and max_edge > 0:
-        proxy_cache.put(cache_key, img)
-        return img.copy()
-    return img
+    res = load_image_with_profile(
+        path,
+        profile=prof,
+        target_size=max_edge if max_edge > 0 else None,
+        output_bit_depth=32,
+        quality_mode=quality_mode,
+        use_cache=use_cache and (max_edge > 0),
+        cancel_event=cancel_event,
+    )
+    return res.image
 
 
 def load_thumbnail_jpeg(path: str | Path, max_edge: int = 320, quality: int = 80) -> bytes:
-    """Fast thumbnail extraction (uses embedded EXIF thumb for RAW when available)."""
-    resolved = str(Path(path).resolve())
-    if is_raw_file(resolved) and rawpy is not None:
-        try:
-            with rawpy.imread(resolved) as raw:
-                thumb = raw.extract_thumb()
-                if thumb.format == rawpy.ThumbFormat.JPEG:
-                    with Image.open(io.BytesIO(thumb.data)) as im:
-                        im = ImageOps.exif_transpose(im).convert("RGB")
-                        im.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
-                        buf = io.BytesIO()
-                        im.save(buf, format="JPEG", quality=quality)
-                        return buf.getvalue()
-        except Exception:
-            pass
+    """Fast cached thumbnail extraction (uses embedded RAW thumbnail when available)."""
+    fid = FileIdentity.from_path(path)
+    cache_key = (fid, "thumb_jpg", int(max_edge), int(quality))
+    cached = thumbnail_cache.get(cache_key)
+    if cached is not None:
+        return cached
 
-    img = load_image_rgb_float(resolved, max_edge=max_edge, use_cache=False)
-    return encode_rgb_float_to_jpeg(img, quality=quality)
+    res = decode_raw(
+        fid.path,
+        profile=RawDecodeProfile.THUMBNAIL,
+        target_size=max_edge,
+        output_bit_depth=8,
+        quality_mode=RawQualityMode.FAST,
+    )
+    bgr = cv2.cvtColor(res.image, cv2.COLOR_RGB2BGR)
+    ok, encoded = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+    if not ok:
+        raise RuntimeError("Không thể mã hóa ảnh JPEG thumbnail.")
+    data = encoded.tobytes()
+    thumbnail_cache.put(cache_key, data, size_bytes=len(data))
+    return data
 
 
 def encode_rgb_float_to_jpeg(img: np.ndarray, quality: int = 90) -> bytes:
@@ -218,3 +277,27 @@ def encode_rgb_float_to_jpeg(img: np.ndarray, quality: int = 90) -> bytes:
     if not ok:
         raise RuntimeError("Không thể mã hóa ảnh JPEG.")
     return encoded.tobytes()
+
+
+__all__ = [
+    "RAW_EXTENSIONS",
+    "STD_EXTENSIONS",
+    "SUPPORTED_EXTENSIONS",
+    "FileIdentity",
+    "ImageMetadata",
+    "RawDecodeProfile",
+    "RawDecodeResult",
+    "RawQualityMode",
+    "ProxyCache",
+    "proxy_cache",
+    "is_raw_file",
+    "decode_raw",
+    "extract_image_metadata",
+    "inspect_photo_files",
+    "scan_album_folder",
+    "discover_sub_albums",
+    "load_image_with_profile",
+    "load_image_rgb_float",
+    "load_thumbnail_jpeg",
+    "encode_rgb_float_to_jpeg",
+]

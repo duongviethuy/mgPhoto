@@ -26,6 +26,8 @@ export default function App() {
     setCustomLUTs,
     updateModelProgress,
     setExportProgress,
+    setAutoDevelopProgress,
+    applyAutoDevelopReport,
     showToast,
   } = useAppStore();
 
@@ -101,6 +103,16 @@ export default function App() {
             updateModelProgress(data);
           } else if (data.type === 'export_progress') {
             setExportProgress(data);
+          } else if (data.type === 'auto_develop_progress') {
+            setAutoDevelopProgress(data);
+            if (data.latest_result?.image_path) {
+              const target = useAppStore
+                .getState()
+                .photos.find((p) => p.path === data.latest_result.image_path || p.id === data.latest_result.image_path);
+              if (target) {
+                applyAutoDevelopReport(target.id, data.latest_result, 100);
+              }
+            }
           }
         } catch {
           // ignore
@@ -116,7 +128,7 @@ export default function App() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [backendReady, updateModelProgress, setExportProgress]);
+  }, [backendReady, updateModelProgress, setExportProgress, setAutoDevelopProgress, applyAutoDevelopReport]);
 
   if (!backendReady) {
     return (

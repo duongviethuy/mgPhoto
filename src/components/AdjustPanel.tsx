@@ -111,6 +111,7 @@ export const AdjustPanel: React.FC = () => {
     photos,
     detectedFaces,
     autoDevelopByPhoto,
+    autoDevelopProgress,
     aiIntensityByPhoto,
     histogram,
     customLUTs,
@@ -211,31 +212,39 @@ export const AdjustPanel: React.FC = () => {
     setAnalyzingBatch(matchReference ? 'match' : 'auto');
     try {
       const refPath = matchReference && activePhoto ? activePhoto.path : null;
-      let done = 0;
-      for (const p of photos) {
+      const startRes = await api.startAutoDevelopBatch({
+        image_paths: photos.map((p) => p.path),
+        mode: aiMode,
+        custom_prefs: customPrefs,
+        reference_path: refPath,
+      });
+
+      // Wait for completion via polling fallback in case WS misses final packet
+      const jobId = startRes.job_id;
+      while (true) {
+        await new Promise((r) => setTimeout(r, 350));
+        const st = await api.getAutoDevelopJob(jobId);
         setOptProgress({
-          stage: `Tối ưu Neural AI (${done + 1}/${photos.length}): ${p.name}`,
-          percent: Math.round(((done + 0.5) / photos.length) * 100),
+          stage: `${st.stage || 'processing'} (${st.completed}/${st.total}): ${st.current_file || ''}`,
+          percent: Math.round(st.percent || 0),
         });
-        try {
-          const report = await AutoDevelopEngine.run(api.originalUrl(p.path, 480), aiMode, {
-            imagePath: p.path,
-            referencePath: refPath,
-            fastBatch: photos.length > 4,
-            customPrefs,
-          });
-          applyAutoDevelopReport(p.id, report, 100);
-          done++;
-        } catch {
-          // continue remaining photos
+        if (st.status === 'done' || st.status === 'completed' || st.status === 'cancelled' || st.status === 'failed') {
+          if (Array.isArray(st.results)) {
+            for (const rep of st.results) {
+              const target = photos.find((p) => p.path === rep.image_path || p.id === rep.image_path);
+              if (target) applyAutoDevelopReport(target.id, rep, 100);
+            }
+          }
+          showToast(
+            st.status === 'cancelled'
+              ? `Đã hủy AI Auto-Develop (${st.completed}/${st.total} ảnh hoàn tất).`
+              : matchReference
+              ? `Đã khớp sáng & màu theo ảnh mẫu cho ${st.completed}/${st.total} ảnh!`
+              : `Đã tự động phân tích & cân màu AI riêng từng ảnh cho ${st.completed}/${st.total} ảnh!`
+          );
+          break;
         }
       }
-
-      showToast(
-        matchReference
-          ? `Đã khớp sáng & màu theo ảnh mẫu cho ${done}/${photos.length} ảnh!`
-          : `Đã tự động phân tích & cân màu AI riêng từng ảnh cho ${done}/${photos.length} ảnh!`
-      );
     } catch (err: any) {
       showToast(`Lỗi tối ưu hàng loạt: ${err.message || err}`);
     } finally {
@@ -836,9 +845,19 @@ export const AdjustPanel: React.FC = () => {
 
             {optProgress && (
               <div className="space-y-1">
-                <div className="flex items-center justify-between text-[10px] text-violet-900 font-medium">
+                <div className="flex items-center justify-between text-[10px] text-violet-900 font-medium gap-1.5">
                   <span className="truncate">{optProgress.stage}</span>
-                  <span className="tabular-nums shrink-0 ml-2">{optProgress.percent}%</span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="tabular-nums">{optProgress.percent}%</span>
+                    {analyzingBatch !== null && autoDevelopProgress?.job_id && (
+                      <button
+                        onClick={() => api.cancelAutoDevelopJob(autoDevelopProgress.job_id)}
+                        className="px-1.5 py-0.5 rounded bg-red-100 hover:bg-red-200 text-red-700 font-semibold"
+                      >
+                        Hủy
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div className="h-1.5 rounded-full bg-violet-200 overflow-hidden">
                   <div

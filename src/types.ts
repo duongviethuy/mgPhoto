@@ -201,8 +201,11 @@ export interface PhotoAnalysisResult {
 export interface GPUInfo {
   onnxruntime_installed: boolean;
   cuda_available: boolean;
+  dml_available?: boolean;
   providers: string[];
   device_label: string;
+  loaded_sessions?: Record<string, string>;
+  cpu_fallback_count?: number;
 }
 
 export type AICategoryId =
@@ -251,15 +254,37 @@ export interface WatermarkSettings {
 
 export interface ExportProgressEvent {
   type: 'export_progress';
-  status: 'running' | 'done' | 'cancelled';
+  job_id?: string;
+  status: 'queued' | 'running' | 'done' | 'cancelled' | 'failed';
   current: number;
+  completed?: number;
+  failed?: number;
   total: number;
   current_file?: string;
+  stage?: string;
   percent?: number;
   exported_count?: number;
   errors?: string[];
   elapsed_sec?: number;
   output_dir?: string;
+}
+
+export interface AutoDevelopProgressEvent {
+  type: 'auto_develop_progress';
+  job_id: string;
+  status: 'queued' | 'running' | 'done' | 'cancelled' | 'failed';
+  current: number;
+  completed: number;
+  failed: number;
+  total: number;
+  current_file?: string;
+  stage?: string;
+  percent: number;
+  errors?: string[];
+  elapsed_sec?: number;
+  mode?: string;
+  matched_to_reference?: boolean;
+  latest_result?: any;
 }
 
 export interface ModelProgressEvent {

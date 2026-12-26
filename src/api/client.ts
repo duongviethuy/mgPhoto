@@ -182,6 +182,7 @@ export const api = {
     weights?: ScoringWeights;
     reference_path?: string | null;
     fast_batch?: boolean;
+    base_xmp_params?: PhotoEditState['xmp'];
   }) =>
     request<AutoDevelopReport>('/api/ai/auto-develop', {
       method: 'POST',
@@ -193,9 +194,12 @@ export const api = {
     mode?: AutoDevelopMode;
     custom_prefs?: CustomAutoDevelopPrefs;
     reference_path?: string | null;
+    base_xmp_by_path?: Record<string, PhotoEditState['xmp']>;
   }) =>
     request<{
+      job_id?: string;
       count: number;
+      failed_count?: number;
       mode: AutoDevelopMode;
       matched_to_reference: boolean;
       results: AutoDevelopReport[];
@@ -203,6 +207,36 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  startAutoDevelopBatch: (payload: {
+    image_paths: string[];
+    mode?: AutoDevelopMode;
+    custom_prefs?: CustomAutoDevelopPrefs;
+    reference_path?: string | null;
+    base_xmp_by_path?: Record<string, PhotoEditState['xmp']>;
+  }) =>
+    request<{ started: boolean; job_id: string; total: number }>(
+      '/api/ai/auto-develop-batch/start',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  getAutoDevelopJob: (jobId: string) =>
+    request<any>(`/api/ai/auto-develop-batch/${encodeURIComponent(jobId)}`),
+
+  cancelAutoDevelopJob: (jobId: string) =>
+    request<{ cancelling: boolean; job_id: string }>(
+      `/api/ai/auto-develop-batch/${encodeURIComponent(jobId)}/cancel`,
+      { method: 'POST' }
+    ),
+
+  retryAutoDevelopJob: (jobId: string) =>
+    request<{ started: boolean; job_id: string; total: number }>(
+      `/api/ai/auto-develop-batch/${encodeURIComponent(jobId)}/retry`,
+      { method: 'POST' }
+    ),
 
   startBatchExport: (payload: {
     items: Array<{
@@ -214,20 +248,38 @@ export const api = {
       enhance: PhotoEditState['enhance'];
     }>;
     output_dir: string;
-    format: 'jpg' | 'png';
+    format: 'jpg' | 'png' | 'tiff';
     quality: number;
     max_long_edge: number;
     rename_enabled: boolean;
     rename_template: string;
     start_index: number;
     watermark: WatermarkSettings;
+    quality_mode?: 'maximum' | 'balanced';
+    preserve_metadata?: boolean;
   }) =>
-    request<{ started: boolean; total: number }>('/api/export/batch', {
+    request<{ started: boolean; job_id?: string; total: number }>('/api/export/batch', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
-  cancelExport: () => request<{ cancelling: boolean }>('/api/export/cancel', { method: 'POST' }),
+  getExportJob: (jobId: string) =>
+    request<any>(`/api/export/${encodeURIComponent(jobId)}`),
+
+  retryExportJob: (jobId: string) =>
+    request<{ started: boolean; job_id?: string; total: number }>(
+      `/api/export/${encodeURIComponent(jobId)}/retry`,
+      { method: 'POST' }
+    ),
+
+  cancelExport: (jobId?: string) =>
+    request<{ cancelling: boolean; job_id?: string }>(
+      jobId ? `/api/export/cancel?job_id=${encodeURIComponent(jobId)}` : '/api/export/cancel',
+      { method: 'POST' }
+    ),
+
+  getSystemStatus: () => request<any>('/api/system/status'),
+  getAIModelsHealth: () => request<any>('/api/ai/models/health'),
 };
 
 export async function pickFolderDialog(title: string): Promise<string | null> {

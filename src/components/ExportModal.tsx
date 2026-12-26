@@ -44,8 +44,10 @@ export const ExportModal: React.FC = () => {
   const [outputDir, setOutputDir] = useState(() =>
     albumFolder ? `${albumFolder}\\mgPhoto_Export` : ''
   );
-  const [format, setFormat] = useState<'jpg' | 'png'>('jpg');
+  const [format, setFormat] = useState<'jpg' | 'png' | 'tiff'>('jpg');
   const [quality, setQuality] = useState(92);
+  const [qualityMode, setQualityMode] = useState<'maximum' | 'balanced'>('maximum');
+  const [preserveMetadata, setPreserveMetadata] = useState(true);
   const [maxLongEdge, setMaxLongEdge] = useState(0);
   const [renameEnabled, setRenameEnabled] = useState(true);
   const [renameTemplate, setRenameTemplate] = useState('Album_{001}');
@@ -69,7 +71,7 @@ export const ExportModal: React.FC = () => {
   }, [scope, photos, selectedPhotoIds]);
 
   const previewFilename = useMemo(() => {
-    const ext = format === 'png' ? 'png' : 'jpg';
+    const ext = format === 'png' ? 'png' : format === 'tiff' ? 'tif' : 'jpg';
     if (!renameEnabled || !renameTemplate.trim()) {
       const first = targetPhotos[0]?.name || 'IMG_0001.jpg';
       return first.replace(/\.[^.]+$/, `.${ext}`);
@@ -133,6 +135,8 @@ export const ExportModal: React.FC = () => {
         rename_template: renameTemplate,
         start_index: startIndex,
         watermark,
+        quality_mode: qualityMode,
+        preserve_metadata: preserveMetadata,
       });
     } catch (err: any) {
       setExportProgress(null);
@@ -215,11 +219,12 @@ export const ExportModal: React.FC = () => {
               <label className="font-semibold text-[#374151]">Định dạng</label>
               <select
                 value={format}
-                onChange={(e) => setFormat(e.target.value as 'jpg' | 'png')}
+                onChange={(e) => setFormat(e.target.value as 'jpg' | 'png' | 'tiff')}
                 className="w-full px-2.5 py-1.5 bg-white border border-[#E5E7EB] rounded-lg"
               >
                 <option value="jpg">JPG (Nhẹ, chuẩn giao khách)</option>
                 <option value="png">PNG (Không nén)</option>
+                <option value="tiff">TIFF 16-bit (RAW chất lượng tối đa)</option>
               </select>
             </div>
 
@@ -231,7 +236,7 @@ export const ExportModal: React.FC = () => {
                 type="range"
                 min={60}
                 max={100}
-                disabled={format === 'png'}
+                disabled={format !== 'jpg'}
                 value={quality}
                 onChange={(e) => setQuality(Number(e.target.value))}
                 className="studio-slider mt-2"
@@ -252,6 +257,30 @@ export const ExportModal: React.FC = () => {
                 <option value={1600}>1600 px (Gửi duyệt nhanh)</option>
               </select>
             </div>
+          </div>
+
+          {/* RAW Quality & Metadata Preservation */}
+          <div className="grid grid-cols-2 gap-3 bg-[#F7F8FA] p-3 rounded-xl border border-[#E5E7EB]">
+            <div className="space-y-1">
+              <label className="font-semibold text-[#374151]">Chế độ giải mã RAW</label>
+              <select
+                value={qualityMode}
+                onChange={(e) => setQualityMode(e.target.value as 'maximum' | 'balanced')}
+                className="w-full px-2.5 py-1.5 bg-white border border-[#E5E7EB] rounded-lg"
+              >
+                <option value="maximum">Tối đa (Full 16-bit Demosaic)</option>
+                <option value="balanced">Cân bằng (Tối ưu tốc độ khi resize)</option>
+              </select>
+            </div>
+            <label className="flex items-center gap-2 font-medium text-[#374151] cursor-pointer self-end pb-1.5">
+              <input
+                type="checkbox"
+                checked={preserveMetadata}
+                onChange={(e) => setPreserveMetadata(e.target.checked)}
+                className="rounded text-[#2563EB]"
+              />
+              Giữ nguyên EXIF & ICC Profile
+            </label>
           </div>
 
           {/* Batch Rename */}
@@ -420,9 +449,9 @@ export const ExportModal: React.FC = () => {
                 <span className="flex items-center gap-1.5">
                   {isDone && <CheckCircle2 className="w-4 h-4 text-emerald-600" />}
                   {isRunning
-                    ? `Đang xuất ${exportProgress.current + 1}/${exportProgress.total}: ${
+                    ? `Đang xuất ${Math.min(exportProgress.total, (exportProgress.current || 0) + 1)}/${exportProgress.total}: ${
                         exportProgress.current_file || ''
-                      }`
+                      }${exportProgress.stage ? ` (${exportProgress.stage})` : ''}`
                     : isDone
                     ? `Hoàn tất xuất ${exportProgress.exported_count}/${exportProgress.total} ảnh trong ${exportProgress.elapsed_sec}s!`
                     : 'Đã hủy tiến trình xuất ảnh.'}
@@ -437,6 +466,19 @@ export const ExportModal: React.FC = () => {
                   style={{ width: `${exportProgress.percent || 0}%` }}
                 />
               </div>
+              {exportProgress.errors && exportProgress.errors.length > 0 && (
+                <div className="flex items-center justify-between text-[11px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5">
+                  <span>{exportProgress.errors.length} ảnh gặp lỗi khi xuất.</span>
+                  {!isRunning && exportProgress.job_id && (
+                    <button
+                      onClick={() => api.retryExportJob(exportProgress.job_id!)}
+                      className="font-semibold text-red-700 underline hover:text-red-900"
+                    >
+                      Thử lại ảnh lỗi
+                    </button>
+                  )}
+                </div>
+              )}
               {isDone && exportProgress.output_dir && (
                 <button
                   onClick={() => openFolderInExplorer(exportProgress.output_dir!)}
@@ -454,7 +496,7 @@ export const ExportModal: React.FC = () => {
         <div className="px-5 py-3.5 border-t border-[#E5E7EB] bg-[#F7F8FA] flex items-center justify-end gap-2">
           {isRunning ? (
             <button
-              onClick={() => api.cancelExport()}
+              onClick={() => api.cancelExport(exportProgress?.job_id)}
               className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold"
             >
               Hủy xuất ảnh

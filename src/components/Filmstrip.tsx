@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckSquare,
   Clipboard,
@@ -13,42 +13,50 @@ import { AutoDevelopEngine } from '../ai/AutoDevelopEngine';
 import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 
+const ITEM_WIDTH = 90;
+const ITEM_GAP = 8;
+const ITEM_STRIDE = ITEM_WIDTH + ITEM_GAP;
+const PADDING_X = 12;
+const OVERSCAN = 6;
+
 export const Filmstrip: React.FC = () => {
-  const {
-    photos,
-    activePhotoId,
-    selectedPhotoIds,
-    editsByPhoto,
-    analysisByPhoto,
-    autoDevelopByPhoto,
-    clipboardEdit,
-    exportModalOpen,
-    settingsModalOpen,
-    selectPhoto,
-    setSelectedPhotoIds,
-    selectAllPhotos,
-    clearMultiSelection,
-    reorderPhoto,
-    removeSelectedPhotos,
-    syncActiveToSelected,
-    syncActiveToAlbum,
-    copyActiveEdit,
-    pasteEditToSelected,
-    undoActiveEdit,
-    redoActiveEdit,
-    resetPhotoEdit,
-    applyAutoDevelopReport,
-    showToast,
-  } = useAppStore();
+  // Targeted Zustand selectors: slider drags on active photo do NOT re-render the filmstrip
+  const photos = useAppStore((s) => s.photos);
+  const activePhotoId = useAppStore((s) => s.activePhotoId);
+  const selectedPhotoIds = useAppStore((s) => s.selectedPhotoIds);
+  const editsByPhoto = useAppStore((s) => s.editsByPhoto);
+  const analysisByPhoto = useAppStore((s) => s.analysisByPhoto);
+  const autoDevelopByPhoto = useAppStore((s) => s.autoDevelopByPhoto);
+  const clipboardEdit = useAppStore((s) => s.clipboardEdit);
+  const exportModalOpen = useAppStore((s) => s.exportModalOpen);
+  const settingsModalOpen = useAppStore((s) => s.settingsModalOpen);
+
+  const selectPhoto = useAppStore((s) => s.selectPhoto);
+  const setSelectedPhotoIds = useAppStore((s) => s.setSelectedPhotoIds);
+  const selectAllPhotos = useAppStore((s) => s.selectAllPhotos);
+  const clearMultiSelection = useAppStore((s) => s.clearMultiSelection);
+  const reorderPhoto = useAppStore((s) => s.reorderPhoto);
+  const removeSelectedPhotos = useAppStore((s) => s.removeSelectedPhotos);
+  const syncActiveToSelected = useAppStore((s) => s.syncActiveToSelected);
+  const syncActiveToAlbum = useAppStore((s) => s.syncActiveToAlbum);
+  const copyActiveEdit = useAppStore((s) => s.copyActiveEdit);
+  const pasteEditToSelected = useAppStore((s) => s.pasteEditToSelected);
+  const undoActiveEdit = useAppStore((s) => s.undoActiveEdit);
+  const redoActiveEdit = useAppStore((s) => s.redoActiveEdit);
+  const resetPhotoEdit = useAppStore((s) => s.resetPhotoEdit);
+  const applyAutoDevelopReport = useAppStore((s) => s.applyAutoDevelopReport);
+  const showToast = useAppStore((s) => s.showToast);
 
   const stripRef = useRef<HTMLDivElement>(null);
-  const itemRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const [scrollLeft, setScrollLeft] = useState(0);
+  const [viewportWidth, setViewportWidth] = useState(1200);
+  const scrollRafRef = useRef<number | null>(null);
 
   // Drag-and-drop reorder state
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
 
-  // Marquee / sweep-select state ("quét chọn nhiều ảnh")
+  // Marquee / sweep-select state
   const [sweepMode, setSweepMode] = useState(false);
   const [marquee, setMarquee] = useState<{
     startX: number;
@@ -64,6 +72,68 @@ export const Filmstrip: React.FC = () => {
     photoId: string;
     photoPath: string;
   } | null>(null);
+
+  const selectedSet = useMemo(() => new Set(selectedPhotoIds), [selectedPhotoIds]);
+
+  // Track strip viewport width for horizontal virtualization
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    const updateWidth = () => setViewportWidth(el.clientWidth || 1200);
+    updateWidth();
+    const ro = new ResizeObserver(updateWidth);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [photos.length > 0]);
+
+  const handleScroll = useCallback(() => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      if (stripRef.current) {
+        setScrollLeft(stripRef.current.scrollLeft);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+    };
+  }, []);
+
+  const scrollToPhotoIndex = useCallback((idx: number) => {
+    const el = stripRef.current;
+    if (!el || idx < 0) return;
+    const itemLeft = PADDING_X + idx * ITEM_STRIDE;
+    const itemRight = itemLeft + ITEM_WIDTH;
+    if (itemLeft < el.scrollLeft + PADDING_X) {
+      el.scrollTo({ left: Math.max(0, itemLeft - PADDING_X), behavior: 'smooth' });
+    } else if (itemRight > el.scrollLeft + el.clientWidth - PADDING_X) {
+      el.scrollTo({
+        left: Math.max(0, itemRight - el.clientWidth + PADDING_X),
+        behavior: 'smooth',
+      });
+    }
+  }, []);
+
+  // Compute virtualized visible slice [startIdx, endIdx]
+  const { startIdx, endIdx, visibleStart, visibleEnd, totalWidth } = useMemo(() => {
+    const count = photos.length;
+    const totW = Math.max(viewportWidth, PADDING_X * 2 + count * ITEM_STRIDE);
+    const visStart = Math.max(0, Math.floor((scrollLeft - PADDING_X) / ITEM_STRIDE));
+    const visEnd = Math.min(
+      count - 1,
+      Math.ceil((scrollLeft + viewportWidth - PADDING_X) / ITEM_STRIDE)
+    );
+    return {
+      startIdx: Math.max(0, visStart - OVERSCAN),
+      endIdx: Math.min(count - 1, visEnd + OVERSCAN),
+      visibleStart: visStart,
+      visibleEnd: visEnd,
+      totalWidth: totW,
+    };
+  }, [photos.length, scrollLeft, viewportWidth]);
 
   // Close context menu on any outside click
   useEffect(() => {
@@ -85,7 +155,6 @@ export const Filmstrip: React.FC = () => {
 
       const mod = e.ctrlKey || e.metaKey;
 
-      // Delete / Backspace: remove selected photos from review strip
       if (e.key === 'Delete' || e.key === 'Backspace') {
         if (selectedPhotoIds.length > 0) {
           e.preventDefault();
@@ -94,14 +163,12 @@ export const Filmstrip: React.FC = () => {
         return;
       }
 
-      // Ctrl+A: Select all photos
       if (mod && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         selectAllPhotos();
         return;
       }
 
-      // Ctrl+C: Copy active photo edits
       if (mod && e.key.toLowerCase() === 'c') {
         if (activePhotoId) {
           e.preventDefault();
@@ -110,7 +177,6 @@ export const Filmstrip: React.FC = () => {
         return;
       }
 
-      // Ctrl+V: Paste edits to selected photos
       if (mod && e.key.toLowerCase() === 'v') {
         if (clipboardEdit && selectedPhotoIds.length > 0) {
           e.preventDefault();
@@ -119,7 +185,6 @@ export const Filmstrip: React.FC = () => {
         return;
       }
 
-      // Ctrl+Z / Ctrl+Y: Undo / Redo active photo edits
       if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
         undoActiveEdit();
@@ -131,7 +196,6 @@ export const Filmstrip: React.FC = () => {
         return;
       }
 
-      // Escape: Exit sweep mode, close context menu & collapse multi-selection
       if (e.key === 'Escape') {
         setSweepMode(false);
         setContextMenu(null);
@@ -141,22 +205,17 @@ export const Filmstrip: React.FC = () => {
         return;
       }
 
-      // Home / End: Jump to first / last photo
       if (e.key === 'Home' || e.key === 'End') {
         e.preventDefault();
-        const targetPhoto = e.key === 'Home' ? photos[0] : photos[photos.length - 1];
+        const targetIdx = e.key === 'Home' ? 0 : photos.length - 1;
+        const targetPhoto = photos[targetIdx];
         if (targetPhoto) {
           selectPhoto(targetPhoto.id, false, e.shiftKey);
-          itemRefs.current[targetPhoto.id]?.scrollIntoView({
-            behavior: 'smooth',
-            block: 'nearest',
-            inline: 'nearest',
-          });
+          scrollToPhotoIndex(targetIdx);
         }
         return;
       }
 
-      // ArrowLeft / ArrowRight (+ Shift range select)
       if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
         e.preventDefault();
         const idx = photos.findIndex((p) => p.id === activePhotoId);
@@ -165,11 +224,7 @@ export const Filmstrip: React.FC = () => {
         const nextPhoto = photos[nextIdx];
         if (nextPhoto) {
           selectPhoto(nextPhoto.id, false, e.shiftKey);
-          itemRefs.current[nextPhoto.id]?.scrollIntoView({
-            behavior: 'smooth',
-            block: 'nearest',
-            inline: 'nearest',
-          });
+          scrollToPhotoIndex(nextIdx);
         }
       }
     };
@@ -190,9 +245,9 @@ export const Filmstrip: React.FC = () => {
     pasteEditToSelected,
     undoActiveEdit,
     redoActiveEdit,
+    scrollToPhotoIndex,
   ]);
 
-  // Smooth mouse-wheel horizontal scrolling on Filmstrip
   const handleWheel = (e: React.WheelEvent) => {
     if (!stripRef.current) return;
     if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
@@ -200,7 +255,6 @@ export const Filmstrip: React.FC = () => {
     }
   };
 
-  // Start marquee sweep when dragging on empty background OR when Sweep Mode is active
   const handleStripMouseDown = (e: React.MouseEvent) => {
     if (e.button !== 0 || !stripRef.current) return;
     const clickedOnCard = (e.target as HTMLElement).closest('[data-photo-card="true"]');
@@ -221,18 +275,18 @@ export const Filmstrip: React.FC = () => {
     const nextMarquee = { ...marquee, curX, curY };
     setMarquee(nextMarquee);
 
-    // Compute intersecting thumbnails in real time
+    // O(1) math-based hit test works across 1000+ virtualized items!
     const minX = Math.min(nextMarquee.startX, nextMarquee.curX);
     const maxX = Math.max(nextMarquee.startX, nextMarquee.curX);
+    const firstHit = Math.max(0, Math.floor((minX - PADDING_X) / ITEM_STRIDE));
+    const lastHit = Math.min(photos.length - 1, Math.floor((maxX - PADDING_X) / ITEM_STRIDE));
 
     const hitIds: string[] = [];
-    for (const p of photos) {
-      const el = itemRefs.current[p.id];
-      if (!el) continue;
-      const left = el.offsetLeft;
-      const right = left + el.offsetWidth;
+    for (let i = firstHit; i <= lastHit; i++) {
+      const left = PADDING_X + i * ITEM_STRIDE;
+      const right = left + ITEM_WIDTH;
       if (right >= minX && left <= maxX) {
-        hitIds.push(p.id);
+        hitIds.push(photos[i].id);
       }
     }
     if (hitIds.length > 0) {
@@ -245,6 +299,8 @@ export const Filmstrip: React.FC = () => {
   };
 
   if (photos.length === 0) return null;
+
+  const visibleSlice = photos.slice(startIdx, endIdx + 1);
 
   return (
     <div className="h-[126px] shrink-0 bg-white border-t border-[#E5E7EB] flex flex-col select-none">
@@ -321,156 +377,168 @@ export const Filmstrip: React.FC = () => {
         </div>
       </div>
 
-      {/* Horizontal Thumbnails with Drag-Reorder & Marquee Sweep */}
+      {/* Virtualized Horizontal Thumbnails with Priority Loading, Drag-Reorder & Marquee Sweep */}
       <div
         ref={stripRef}
+        onScroll={handleScroll}
         onWheel={handleWheel}
         onMouseDown={handleStripMouseDown}
         onMouseMove={handleStripMouseMove}
         onMouseUp={handleStripMouseUp}
         onMouseLeave={handleStripMouseUp}
-        className={`relative flex-1 overflow-x-auto overflow-y-hidden px-3 py-2 flex items-center gap-2 ${
+        className={`relative flex-1 overflow-x-auto overflow-y-hidden ${
           sweepMode ? 'cursor-crosshair' : ''
         }`}
       >
-        {photos.map((photo, idx) => {
-          const isActive = photo.id === activePhotoId;
-          const isSelected = selectedPhotoIds.includes(photo.id);
-          const edit = editsByPhoto[photo.id];
-          const isAnalyzed = !!analysisByPhoto[photo.id] || !!autoDevelopByPhoto[photo.id];
-          const hasPreset = !!edit?.preset_id;
-          const hasAI =
-            !!edit &&
-            (edit.beauty.enabled || edit.enhance.denoise > 0 || edit.enhance.face_restore > 0);
-          const isDragOver = dragOverId === photo.id && draggedId !== photo.id;
+        <div
+          className="relative h-full"
+          style={{ width: `${totalWidth}px` }}
+        >
+          {visibleSlice.map((photo, offset) => {
+            const idx = startIdx + offset;
+            const isActive = photo.id === activePhotoId;
+            const isSelected = selectedSet.has(photo.id);
+            const edit = editsByPhoto[photo.id];
+            const isAnalyzed = !!analysisByPhoto[photo.id] || !!autoDevelopByPhoto[photo.id];
+            const hasPreset = !!edit?.preset_id;
+            const hasAI =
+              !!edit &&
+              (edit.beauty.enabled || edit.enhance.denoise > 0 || edit.enhance.face_restore > 0);
+            const isDragOver = dragOverId === photo.id && draggedId !== photo.id;
+            const isInViewport = idx >= visibleStart && idx <= visibleEnd;
+            const leftPx = PADDING_X + idx * ITEM_STRIDE;
 
-          return (
+            return (
+              <div
+                key={photo.id}
+                data-photo-card="true"
+                draggable={!sweepMode}
+                style={{
+                  transform: `translate3d(${leftPx}px, 0, 0)`,
+                  width: `${ITEM_WIDTH}px`,
+                }}
+                onDragStart={(e) => {
+                  if (sweepMode) return;
+                  setDraggedId(photo.id);
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData('text/plain', photo.id);
+                }}
+                onDragOver={(e) => {
+                  if (!draggedId || draggedId === photo.id) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  setDragOverId(photo.id);
+                }}
+                onDragLeave={() => {
+                  if (dragOverId === photo.id) setDragOverId(null);
+                }}
+                onDrop={(e) => {
+                  if (!draggedId) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  reorderPhoto(draggedId, photo.id);
+                  setDraggedId(null);
+                  setDragOverId(null);
+                }}
+                onDragEnd={() => {
+                  setDraggedId(null);
+                  setDragOverId(null);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  if (!selectedSet.has(photo.id)) {
+                    selectPhoto(photo.id, false, false);
+                  }
+                  const menuW = 225;
+                  const menuH = 240;
+                  const x = Math.min(e.clientX, window.innerWidth - menuW - 8);
+                  const y = Math.max(8, e.clientY - menuH);
+                  setContextMenu({ x, y, photoId: photo.id, photoPath: photo.path });
+                }}
+                onClick={(e) => {
+                  if (sweepMode) {
+                    selectPhoto(photo.id, true, false);
+                  } else {
+                    selectPhoto(photo.id, e.ctrlKey || e.metaKey, e.shiftKey);
+                  }
+                }}
+                className={`absolute top-2.5 h-[74px] rounded-lg overflow-hidden cursor-pointer border-2 transition-colors bg-[#F1F3F6] ${
+                  isDragOver
+                    ? 'border-[#2563EB] ring-2 ring-[#2563EB]/40'
+                    : isActive
+                    ? 'border-[#2563EB] shadow-md z-10'
+                    : isSelected
+                    ? 'border-[#60A5FA] ring-1 ring-[#60A5FA]/40'
+                    : 'border-transparent hover:border-[#D1D5DB]'
+                } ${draggedId === photo.id ? 'opacity-45' : ''}`}
+                title={`${idx + 1}. ${photo.name}`}
+              >
+                <img
+                  src={api.thumbUrl(photo.path, 180)}
+                  alt={photo.name}
+                  loading={isActive || isInViewport ? 'eager' : 'lazy'}
+                  decoding="async"
+                  fetchPriority={isActive || isInViewport ? 'high' : 'low'}
+                  draggable={false}
+                  className="w-full h-full object-cover pointer-events-none"
+                />
+
+                {/* Index & RAW Badge */}
+                <div className="absolute top-1 left-1 flex items-center gap-0.5 pointer-events-none">
+                  <span className="px-1 py-[0.5px] rounded bg-black/55 text-white text-[9px] font-semibold">
+                    {idx + 1}
+                  </span>
+                  {photo.is_raw && (
+                    <span className="px-1 py-[0.5px] rounded bg-amber-500/90 text-white text-[9px] font-bold">
+                      RAW
+                    </span>
+                  )}
+                </div>
+
+                {/* Preset, AI Analysis & AI Local Badges */}
+                <div className="absolute top-1 right-1 flex items-center gap-0.5 pointer-events-none">
+                  {isAnalyzed && (
+                    <span
+                      className="w-2.5 h-2.5 rounded-full bg-emerald-500 border border-white shadow"
+                      title="Đã phân tích & cân màu AI"
+                    />
+                  )}
+                  {hasPreset && (
+                    <span
+                      className="w-2.5 h-2.5 rounded-full bg-[#2563EB] border border-white shadow"
+                      title={`Preset: ${edit.preset_name}`}
+                    />
+                  )}
+                  {hasAI && (
+                    <span
+                      className="w-3.5 h-3.5 rounded-full bg-violet-600 text-white flex items-center justify-center shadow"
+                      title="Đã bật AI Local"
+                    >
+                      <Sparkles className="w-2 h-2" />
+                    </span>
+                  )}
+                </div>
+
+                <div className="absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/70 to-transparent px-1 py-0.5 text-[9px] text-white truncate pointer-events-none">
+                  {photo.name}
+                </div>
+              </div>
+            );
+          })}
+
+          {/* Translucent Blue Marquee Sweep Box */}
+          {marquee && (
             <div
-              key={photo.id}
-              ref={(el) => {
-                itemRefs.current[photo.id] = el;
+              style={{
+                left: Math.min(marquee.startX, marquee.curX),
+                top: Math.min(marquee.startY, marquee.curY),
+                width: Math.abs(marquee.curX - marquee.startX),
+                height: Math.max(12, Math.abs(marquee.curY - marquee.startY)),
               }}
-              data-photo-card="true"
-              draggable={!sweepMode}
-              onDragStart={(e) => {
-                if (sweepMode) return;
-                setDraggedId(photo.id);
-                e.dataTransfer.effectAllowed = 'move';
-                e.dataTransfer.setData('text/plain', photo.id);
-              }}
-              onDragOver={(e) => {
-                if (!draggedId || draggedId === photo.id) return;
-                e.preventDefault();
-                e.dataTransfer.dropEffect = 'move';
-                setDragOverId(photo.id);
-              }}
-              onDragLeave={() => {
-                if (dragOverId === photo.id) setDragOverId(null);
-              }}
-              onDrop={(e) => {
-                if (!draggedId) return;
-                e.preventDefault();
-                e.stopPropagation();
-                reorderPhoto(draggedId, photo.id);
-                setDraggedId(null);
-                setDragOverId(null);
-              }}
-              onDragEnd={() => {
-                setDraggedId(null);
-                setDragOverId(null);
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                if (!selectedPhotoIds.includes(photo.id)) {
-                  selectPhoto(photo.id, false, false);
-                }
-                const menuW = 225;
-                const menuH = 240;
-                const x = Math.min(e.clientX, window.innerWidth - menuW - 8);
-                const y = Math.max(8, e.clientY - menuH);
-                setContextMenu({ x, y, photoId: photo.id, photoPath: photo.path });
-              }}
-              onClick={(e) => {
-                if (sweepMode) {
-                  selectPhoto(photo.id, true, false);
-                } else {
-                  selectPhoto(photo.id, e.ctrlKey || e.metaKey, e.shiftKey);
-                }
-              }}
-              className={`relative shrink-0 w-[90px] h-[74px] rounded-lg overflow-hidden cursor-pointer border-2 transition-all bg-[#F1F3F6] ${
-                isDragOver
-                  ? 'border-[#2563EB] ring-2 ring-[#2563EB]/40 -translate-y-0.5'
-                  : isActive
-                  ? 'border-[#2563EB] shadow-md scale-[1.03]'
-                  : isSelected
-                  ? 'border-[#60A5FA] ring-1 ring-[#60A5FA]/40'
-                  : 'border-transparent hover:border-[#D1D5DB]'
-              } ${draggedId === photo.id ? 'opacity-45' : ''}`}
-              title={`${idx + 1}. ${photo.name}`}
-            >
-              <img
-                src={api.thumbUrl(photo.path, 180)}
-                alt={photo.name}
-                loading="lazy"
-                draggable={false}
-                className="w-full h-full object-cover pointer-events-none"
-              />
-
-              {/* Index & RAW Badge */}
-              <div className="absolute top-1 left-1 flex items-center gap-0.5 pointer-events-none">
-                <span className="px-1 py-[0.5px] rounded bg-black/55 text-white text-[9px] font-semibold">
-                  {idx + 1}
-                </span>
-                {photo.is_raw && (
-                  <span className="px-1 py-[0.5px] rounded bg-amber-500/90 text-white text-[9px] font-bold">
-                    RAW
-                  </span>
-                )}
-              </div>
-
-              {/* Preset, AI Analysis & AI Local Badges */}
-              <div className="absolute top-1 right-1 flex items-center gap-0.5 pointer-events-none">
-                {isAnalyzed && (
-                  <span
-                    className="w-2.5 h-2.5 rounded-full bg-emerald-500 border border-white shadow"
-                    title="Đã phân tích & cân màu AI"
-                  />
-                )}
-                {hasPreset && (
-                  <span
-                    className="w-2.5 h-2.5 rounded-full bg-[#2563EB] border border-white shadow"
-                    title={`Preset: ${edit.preset_name}`}
-                  />
-                )}
-                {hasAI && (
-                  <span
-                    className="w-3.5 h-3.5 rounded-full bg-violet-600 text-white flex items-center justify-center shadow"
-                    title="Đã bật AI Local"
-                  >
-                    <Sparkles className="w-2 h-2" />
-                  </span>
-                )}
-              </div>
-
-              <div className="absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/70 to-transparent px-1 py-0.5 text-[9px] text-white truncate pointer-events-none">
-                {photo.name}
-              </div>
-            </div>
-          );
-        })}
-
-        {/* Translucent Blue Marquee Sweep Box */}
-        {marquee && (
-          <div
-            style={{
-              left: Math.min(marquee.startX, marquee.curX),
-              top: Math.min(marquee.startY, marquee.curY),
-              width: Math.abs(marquee.curX - marquee.startX),
-              height: Math.max(12, Math.abs(marquee.curY - marquee.startY)),
-            }}
-            className="absolute bg-[#2563EB]/20 border border-[#2563EB] rounded pointer-events-none z-20"
-          />
-        )}
+              className="absolute bg-[#2563EB]/20 border border-[#2563EB] rounded pointer-events-none z-20"
+            />
+          )}
+        </div>
       </div>
 
       {/* Right-Click Context Menu */}

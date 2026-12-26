@@ -129,32 +129,11 @@ class FaceAnalyzer:
         self._detector_sessions: Dict[str, Any] = {}
 
     def _get_detector_session(self, filename: str) -> Optional[Any]:
-        if ort is None:
-            return None
-        if filename in self._detector_sessions:
-            return self._detector_sessions[filename]
+        """Delegate detector session creation to ModelManager for unified DirectML lifecycle & health tracking."""
         p = _find_bundled_or_user_model(filename)
         if p is None:
             return None
-
-        avail = ort.get_available_providers()
-        opts = ort.SessionOptions()
-        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        providers: List[Any] = []
-        if "DmlExecutionProvider" in avail:
-            opts.enable_mem_pattern = False
-            opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-            providers.append("DmlExecutionProvider")
-        elif "CUDAExecutionProvider" in avail:
-            providers.append("CUDAExecutionProvider")
-        providers.append("CPUExecutionProvider")
-
-        try:
-            sess = ort.InferenceSession(str(p), sess_options=opts, providers=providers)
-        except Exception:
-            sess = ort.InferenceSession(str(p), sess_options=opts, providers=["CPUExecutionProvider"])
-        self._detector_sessions[filename] = sess
-        return sess
+        return model_manager.get_onnx_session(filename, explicit_path=p)
 
     def _get_yunet_path(self) -> Optional[str]:
         if self._yunet_path and os.path.exists(self._yunet_path):

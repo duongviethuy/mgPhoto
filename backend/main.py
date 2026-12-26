@@ -9,7 +9,7 @@ import multiprocessing
 import os
 import time
 import uuid
-from collections import OrderedDict
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -30,6 +30,15 @@ from ai.restore_denoise import (
     compute_full_denoised_layer,
     compute_full_face_restored_layer,
 )
+from core.batch_jobs import BatchJob, batch_job_manager
+from core.cache_manager import (
+    clear_all_caches,
+    denoise_layer_cache,
+    face_mask_cache,
+    face_restore_cache,
+    get_all_cache_stats,
+    preset_render_cache,
+)
 from core.color_engine import (
     QuickAdjustments,
     apply_preset_and_adjustments,
@@ -37,22 +46,44 @@ from core.color_engine import (
     apply_xmp_preset_only,
 )
 from core.crop_transform import apply_crop_and_rotate
-from core.exporter import ExportSettings, WatermarkConfig, save_exported_image
+from core.exporter import (
+    ExportSettings,
+    PreparedWatermark,
+    WatermarkConfig,
+    plan_export_destinations,
+    save_exported_image,
+)
 from core.image_io import (
+    FileIdentity,
+    ImageMetadata,
+    RawDecodeProfile,
+    RawQualityMode,
     discover_sub_albums,
     encode_rgb_float_to_jpeg,
     inspect_photo_files,
     load_image_rgb_float,
+    load_image_with_profile,
     load_thumbnail_jpeg,
     scan_album_folder,
 )
+from core.memory_manager import estimate_file_memory_bytes, memory_tracker
+from core.scheduler import scheduler
 from core.xmp_parser import XMPPreset, parse_xmp_file, preset_from_override, scan_preset_folder
 
 STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 COMBOS_FILE = STORAGE_DIR / "combos.json"
 CONFIG_FILE = STORAGE_DIR / "config.json"
 
-app = FastAPI(title="mgPhoto Local Engine", version="1.2.0")
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    yield
+    batch_job_manager.cancel_all_active()
+    scheduler.shutdown(wait=False)
+    model_manager.unload_all_sessions()
+
+
+app = FastAPI(title="mgPhoto Local Engine", version="2.0.0", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -60,37 +91,16 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-
-class SimpleLRUCache:
-    """Bounded LRU cache for expensive AI layers (face masks, denoised layer, restored face layer)."""
-
-    def __init__(self, max_items: int = 8):
-        self._data: OrderedDict[Tuple, Any] = OrderedDict()
-        self._max = max_items
-
-    def get(self, key: Tuple) -> Optional[Any]:
-        if key in self._data:
-            self._data.move_to_end(key)
-            return self._data[key]
-        return None
-
-    def put(self, key: Tuple, val: Any) -> None:
-        self._data[key] = val
-        self._data.move_to_end(key)
-        while len(self._data) > self._max:
-            self._data.popitem(last=False)
-
-
-# Multi-stage AI layer caches: compute AI ONCE per photo, blend sliders in < 25ms!
-_face_mask_cache = SimpleLRUCache(max_items=12)
-_denoise_layer_cache = SimpleLRUCache(max_items=6)
-_face_restore_cache = SimpleLRUCache(max_items=8)
-_preset_render_cache = SimpleLRUCache(max_items=12)
+# Multi-stage byte-budgeted LRU caches (thread-safe, file-identity keyed)
+_face_mask_cache = face_mask_cache
+_denoise_layer_cache = denoise_layer_cache
+_face_restore_cache = face_restore_cache
+_preset_render_cache = preset_render_cache
 
 _preset_cache: Dict[str, XMPPreset] = {}
 _ws_clients: Set[WebSocket] = set()
-_export_cancel_flag = False
-_export_running = False
+_export_jobs_payloads: Dict[str, Tuple[BatchExportRequest, ExportSettings]] = {}
+_autodevelop_jobs_payloads: Dict[str, AutoDevelopBatchRequest] = {}
 
 
 async def broadcast_event(payload: Dict[str, Any]) -> None:
@@ -234,13 +244,15 @@ class ExportItemPayload(BaseModel):
 class BatchExportRequest(BaseModel):
     items: List[ExportItemPayload]
     output_dir: str
-    format: str = "jpg"
+    format: str = "jpg"  # "jpg" | "png" | "tiff"
     quality: int = 92
     max_long_edge: int = 0
     rename_enabled: bool = False
     rename_template: str = "Album_{001}"
     start_index: int = 1
     watermark: WatermarkPayload = Field(default_factory=WatermarkPayload)
+    quality_mode: str = "maximum"  # "maximum" | "balanced"
+    preserve_metadata: bool = True
 
 
 class ConfigPayload(BaseModel):
@@ -270,6 +282,7 @@ class AutoDevelopRequest(BaseModel):
     weights: Optional[Dict[str, float]] = None
     reference_path: Optional[str] = None
     fast_batch: bool = False
+    base_xmp_params: Optional[Dict[str, Any]] = None
 
 
 class AutoDevelopBatchRequest(BaseModel):
@@ -277,6 +290,7 @@ class AutoDevelopBatchRequest(BaseModel):
     mode: str = "auto"
     custom_prefs: Optional[Dict[str, float]] = None
     reference_path: Optional[str] = None
+    base_xmp_by_path: Optional[Dict[str, Dict[str, Any]]] = None
 
 
 # ---------- Photoshop/Evoto-Style Cached Processing Pipeline ----------
@@ -293,6 +307,8 @@ def _process_single_image(
     detect_faces: bool = False,
     use_cache: bool = True,
     skip_color: bool = False,
+    predecoded_img: Optional[np.ndarray] = None,
+    quality_mode: str = "balanced",
 ):
     """
     Order of operations (matches Lightroom + Evoto studio pipeline):
@@ -303,9 +319,9 @@ def _process_single_image(
       5. Smart Sharpen
       6. Lightroom XMP Preset + Per-Photo Tone/Color Adjustments (changing presets NEVER re-runs AI!)
     """
-    resolved = str(Path(image_path).resolve())
+    fid = FileIdentity.from_path(image_path)
     geom_key = (
-        resolved,
+        fid,
         max_edge,
         round(adjust_p.rotate_deg, 2),
         round(adjust_p.crop_x, 4),
@@ -314,7 +330,17 @@ def _process_single_image(
         round(adjust_p.crop_h, 4),
     )
 
-    img = load_image_rgb_float(resolved, max_edge=max_edge, use_cache=use_cache)
+    if predecoded_img is not None:
+        img = predecoded_img
+    else:
+        prof = RawDecodeProfile.FULL_EXPORT if max_edge <= 0 else RawDecodeProfile.PREVIEW
+        img = load_image_rgb_float(
+            fid.path,
+            max_edge=max_edge,
+            use_cache=use_cache,
+            profile=prof,
+            quality_mode=quality_mode,
+        )
     img = apply_crop_and_rotate(
         img,
         rotate_deg=adjust_p.rotate_deg,
@@ -376,16 +402,17 @@ def _process_single_image(
             faces, masks = cached_fm
         else:
             u8 = np.clip(base_geom_img * 255.0 + 0.5, 0, 255).astype(np.uint8)
-            faces = face_analyzer.resolve_faces(
-                u8,
-                detector_mode=det_mode,
-                confidence=det_conf,
-                manual_boxes=manual_tuples,
-                excluded_boxes=excluded_tuples,
-                unselected_boxes=unselected_tuples,
-            )
-            if faces and (beauty.is_active() or use_cache):
-                masks = face_analyzer.build_face_masks(u8, faces)
+            with scheduler.gpu_slot():
+                faces = face_analyzer.resolve_faces(
+                    u8,
+                    detector_mode=det_mode,
+                    confidence=det_conf,
+                    manual_boxes=manual_tuples,
+                    excluded_boxes=excluded_tuples,
+                    unselected_boxes=unselected_tuples,
+                )
+                if faces and (beauty.is_active() or use_cache):
+                    masks = face_analyzer.build_face_masks(u8, faces)
             if use_cache:
                 _face_mask_cache.put(fm_key, (faces, masks))
 
@@ -504,7 +531,35 @@ def _process_single_image(
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "gpu": model_manager.get_gpu_info()}
+    return {
+        "status": "ok",
+        "gpu": model_manager.get_gpu_info(),
+        "memory": memory_tracker.stats(),
+    }
+
+
+@app.get("/api/system/status")
+async def api_system_status():
+    return {
+        "scheduler": scheduler.status(),
+        "models": model_manager.get_runtime_health(),
+        "jobs": batch_job_manager.list_jobs(),
+    }
+
+
+@app.post("/api/system/shutdown")
+async def api_system_shutdown():
+    """Graceful shutdown hook called by Electron before terminating the backend process."""
+    cancelled = batch_job_manager.cancel_all_active()
+    clear_all_caches()
+    model_manager.unload_all_sessions()
+    return {"ok": True, "cancelled_jobs": cancelled}
+
+
+@app.post("/api/system/caches/clear")
+async def api_clear_caches():
+    clear_all_caches()
+    return {"ok": True, "caches": get_all_cache_stats()}
 
 
 @app.get("/api/config")
@@ -581,7 +636,7 @@ async def api_upload_photos(files: List[UploadFile] = File(...)):
 async def api_thumb(path: str = Query(...), size: int = Query(240, ge=64, le=800)):
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="Không tìm thấy ảnh.")
-    data = await asyncio.to_thread(load_thumbnail_jpeg, path, size, 80)
+    data = await scheduler.run_raw_decode(load_thumbnail_jpeg, path, size, 80)
     return Response(content=data, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
 
 
@@ -591,10 +646,15 @@ async def api_original(path: str = Query(...), max_edge: int = Query(1400, ge=25
         raise HTTPException(status_code=404, detail="Không tìm thấy ảnh.")
 
     def _render():
-        img = load_image_rgb_float(path, max_edge=max_edge, use_cache=True)
+        img = load_image_rgb_float(
+            path,
+            max_edge=max_edge,
+            use_cache=True,
+            profile=RawDecodeProfile.PREVIEW,
+        )
         return encode_rgb_float_to_jpeg(img, quality=90)
 
-    data = await asyncio.to_thread(_render)
+    data = await scheduler.run_raw_decode(_render)
     return Response(content=data, media_type="image/jpeg")
 
 
@@ -666,7 +726,7 @@ async def api_render_preview(req: RenderPreviewRequest):
             "elapsed_ms": elapsed_ms,
         }
 
-    return await asyncio.to_thread(_run)
+    return await scheduler.run_cpu(_run)
 
 
 # ---------- Combo Presets ----------
@@ -703,6 +763,16 @@ async def api_delete_combo(combo_id: str):
 @app.get("/api/ai/models")
 async def api_ai_models():
     return model_manager.list_catalog()
+
+
+@app.get("/api/ai/models/health")
+async def api_ai_models_health():
+    return model_manager.get_runtime_health()
+
+
+@app.post("/api/ai/models/{filename}/warmup")
+async def api_ai_model_warmup(filename: str):
+    return await scheduler.run_gpu(model_manager.warmup_model, filename)
 
 
 @app.post("/api/ai/models/select")
@@ -754,7 +824,7 @@ async def api_analyze_batch(req: AnalyzeBatchRequest):
 async def api_auto_develop(req: AutoDevelopRequest):
     if not os.path.exists(req.image_path):
         raise HTTPException(status_code=404, detail="Không tìm thấy tệp ảnh.")
-    return await asyncio.to_thread(
+    return await scheduler.run_cpu(
         neural_auto_develop.auto_develop_photo,
         req.image_path,
         req.mode,
@@ -762,6 +832,7 @@ async def api_auto_develop(req: AutoDevelopRequest):
         req.weights,
         req.reference_path,
         req.fast_batch,
+        base_xmp_params=req.base_xmp_params,
     )
 
 
@@ -769,28 +840,327 @@ async def api_auto_develop(req: AutoDevelopRequest):
 async def api_auto_develop_batch(req: AutoDevelopBatchRequest):
     if not req.image_paths:
         raise HTTPException(status_code=400, detail="Không có ảnh nào trong Album.")
-    return await asyncio.to_thread(
-        neural_auto_develop.auto_develop_batch,
+    job = batch_job_manager.create_job(
+        "auto_develop",
         req.image_paths,
-        req.mode,
-        req.custom_prefs,
-        req.reference_path,
+        metadata={"mode": req.mode, "matched_to_reference": bool(req.reference_path)},
     )
+    _autodevelop_jobs_payloads[job.job_id] = req
+    summary = await neural_auto_develop.run_batch_job(
+        job,
+        req.image_paths,
+        mode=req.mode,
+        custom_prefs=req.custom_prefs,
+        reference_path=req.reference_path,
+        base_xmp_by_path=req.base_xmp_by_path,
+        on_event=broadcast_event,
+    )
+    return {
+        "job_id": job.job_id,
+        "count": job.completed,
+        "failed_count": job.failed,
+        "mode": req.mode,
+        "matched_to_reference": bool(req.reference_path),
+        "results": summary.get("results", []),
+        "diagnostics": summary.get("diagnostics", []),
+    }
 
 
-# ---------- Batch Export ----------
+@app.post("/api/ai/auto-develop-batch/start")
+async def api_start_auto_develop_batch(req: AutoDevelopBatchRequest):
+    if not req.image_paths:
+        raise HTTPException(status_code=400, detail="Không có ảnh nào trong Album.")
+    active = batch_job_manager.get_active_job("auto_develop")
+    if active is not None:
+        raise HTTPException(status_code=409, detail="Đang có tiến trình AI Auto-Develop hàng loạt chạy.")
+
+    job = batch_job_manager.create_job(
+        "auto_develop",
+        req.image_paths,
+        metadata={"mode": req.mode, "matched_to_reference": bool(req.reference_path)},
+    )
+    _autodevelop_jobs_payloads[job.job_id] = req
+
+    asyncio.create_task(
+        neural_auto_develop.run_batch_job(
+            job,
+            req.image_paths,
+            mode=req.mode,
+            custom_prefs=req.custom_prefs,
+            reference_path=req.reference_path,
+            base_xmp_by_path=req.base_xmp_by_path,
+            on_event=broadcast_event,
+        )
+    )
+    return {"started": True, "job_id": job.job_id, "total": len(req.image_paths)}
+
+
+@app.get("/api/ai/auto-develop-batch/{job_id}")
+async def api_get_auto_develop_job(job_id: str):
+    job = batch_job_manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình Auto-Develop.")
+    return job.to_summary(include_results=True)
+
+
+@app.post("/api/ai/auto-develop-batch/{job_id}/cancel")
+async def api_cancel_auto_develop_job(job_id: str):
+    ok = batch_job_manager.cancel_job(job_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình Auto-Develop.")
+    return {"cancelling": True, "job_id": job_id}
+
+
+@app.post("/api/ai/auto-develop-batch/{job_id}/retry")
+async def api_retry_auto_develop_job(job_id: str):
+    prev = batch_job_manager.get_job(job_id)
+    orig_req = _autodevelop_jobs_payloads.get(job_id)
+    if prev is None or orig_req is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình để thử lại.")
+    failed_paths = list(prev.failed_items)
+    if not failed_paths:
+        raise HTTPException(status_code=400, detail="Không có ảnh lỗi nào để thử lại.")
+
+    retry_req = AutoDevelopBatchRequest(
+        image_paths=failed_paths,
+        mode=orig_req.mode,
+        custom_prefs=orig_req.custom_prefs,
+        reference_path=orig_req.reference_path,
+        base_xmp_by_path=orig_req.base_xmp_by_path,
+    )
+    return await api_start_auto_develop_batch(retry_req)
+
+
+# ---------- High-Throughput Bounded Producer-Consumer Batch Export ----------
+
+
+async def _run_export_pipeline(
+    job: BatchJob,
+    items: List[ExportItemPayload],
+    settings: ExportSettings,
+) -> Dict[str, Any]:
+    """Bounded 3-stage producer-consumer export pipeline:
+      Stage 1 (Decode Pool + MemoryBudget): RAW full-res 16-bit decode + EXIF/ICC + Crop/Rotate
+      Stage 2 (AI/GPU + CPU Color Pool):    AI Denoise/Restore/Beauty + XMP Preset & Adjustments
+      Stage 3 (Encode/Disk Pool):           OpenCV/Pillow/TIFF16 encode + atomic replace
+    """
+    job.mark_started()
+    await broadcast_event(job.to_progress_event())
+
+    # Pre-resolve unique, collision-free destinations & preload watermark assets ONCE
+    destinations = plan_export_destinations([it.image_path for it in items], settings)
+    prepared_wm = PreparedWatermark(settings.watermark)
+
+    raw_workers = max(1, scheduler.effective_raw_concurrency())
+    proc_workers = max(1, scheduler.effective_cpu_concurrency())
+    enc_workers = max(1, scheduler.effective_raw_concurrency())
+    q_bound = max(2, min(4, scheduler.effective_in_flight_limit()))
+
+    in_q: asyncio.Queue[Optional[Tuple[int, ExportItemPayload, Path]]] = asyncio.Queue()
+    decoded_q: asyncio.Queue[
+        Optional[Tuple[int, ExportItemPayload, Path, Optional[np.ndarray], Optional[ImageMetadata], int, float, Optional[str]]]
+    ] = asyncio.Queue(maxsize=q_bound)
+    rendered_q: asyncio.Queue[
+        Optional[Tuple[int, ExportItemPayload, Path, Optional[np.ndarray], Optional[ImageMetadata], int, float, Optional[str]]]
+    ] = asyncio.Queue(maxsize=q_bound)
+
+    for idx, (item, dest) in enumerate(zip(items, destinations)):
+        await in_q.put((idx, item, dest))
+    for _ in range(raw_workers):
+        await in_q.put(None)
+
+    qmode = RawQualityMode.BALANCED if settings.quality_mode == "balanced" else RawQualityMode.MAXIMUM
+
+    async def _decode_stage() -> None:
+        while True:
+            entry = await in_q.get()
+            if entry is None:
+                break
+            idx, item, dest = entry
+            if job.cancel_event.is_set():
+                continue
+
+            t0 = time.perf_counter()
+            job.update_stage(item.image_path, "decoding_raw")
+            await broadcast_event(job.to_progress_event())
+
+            est_bytes = estimate_file_memory_bytes(
+                item.image_path,
+                profile=RawDecodeProfile.FULL_EXPORT,
+                target_size=settings.max_long_edge if settings.max_long_edge > 0 else None,
+                working_copies=2.0,
+            )
+            reserved = 0
+            try:
+                scheduler.check_memory_pressure()
+                reserved = await scheduler.run_cpu(
+                    memory_tracker.acquire, est_bytes, 60.0, job.cancel_event
+                )
+
+                def _do_decode():
+                    res = load_image_with_profile(
+                        item.image_path,
+                        profile=RawDecodeProfile.FULL_EXPORT,
+                        target_size=settings.max_long_edge if settings.max_long_edge > 0 else None,
+                        output_bit_depth=32,
+                        quality_mode=qmode,
+                        use_cache=False,
+                        extract_metadata=settings.preserve_metadata,
+                        cancel_event=job.cancel_event,
+                    )
+                    return res.image, res.metadata
+
+                img, meta = await scheduler.run_raw_decode(_do_decode)
+                await decoded_q.put(
+                    (idx, item, dest, img, meta, reserved, (time.perf_counter() - t0) * 1000.0, None)
+                )
+            except Exception as e:
+                if reserved > 0:
+                    memory_tracker.release(reserved)
+                await decoded_q.put(
+                    (idx, item, dest, None, None, 0, (time.perf_counter() - t0) * 1000.0, str(e))
+                )
+
+    async def _process_stage() -> None:
+        while True:
+            entry = await decoded_q.get()
+            if entry is None:
+                break
+            idx, item, dest, img, meta, reserved, prev_ms, err = entry
+            if job.cancel_event.is_set():
+                if reserved > 0:
+                    memory_tracker.release(reserved)
+                del img
+                continue
+
+            if err is not None or img is None:
+                job.mark_item_failed(
+                    item.image_path,
+                    err or "RAW decode failed",
+                    stage="decoding_raw",
+                    elapsed_ms=prev_ms,
+                    retry_payload=item,
+                )
+                await broadcast_event(job.to_progress_event())
+                continue
+
+            t1 = time.perf_counter()
+            needs_ai = bool(
+                item.beauty.enabled
+                or item.enhance.denoise > 0.5
+                or item.enhance.face_restore > 0.5
+            )
+            job.update_stage(item.image_path, "ai_and_color" if needs_ai else "color_grading")
+            try:
+                def _do_process():
+                    processed, _ = _process_single_image(
+                        image_path=item.image_path,
+                        preset_id=item.preset_id,
+                        xmp_params=item.xmp_params,
+                        adjust_p=item.adjust,
+                        beauty_p=item.beauty,
+                        enhance_p=item.enhance,
+                        max_edge=settings.max_long_edge if settings.max_long_edge > 0 else 0,
+                        detect_faces=False,
+                        use_cache=False,
+                        predecoded_img=img,
+                        quality_mode=settings.quality_mode,
+                    )
+                    return processed
+
+                processed = await scheduler.run_cpu(_do_process)
+                del img
+                await rendered_q.put(
+                    (
+                        idx,
+                        item,
+                        dest,
+                        processed,
+                        meta,
+                        reserved,
+                        prev_ms + (time.perf_counter() - t1) * 1000.0,
+                        None,
+                    )
+                )
+            except Exception as e:
+                del img
+                if reserved > 0:
+                    memory_tracker.release(reserved)
+                job.mark_item_failed(
+                    item.image_path,
+                    str(e),
+                    stage="ai_and_color" if needs_ai else "color_grading",
+                    elapsed_ms=prev_ms + (time.perf_counter() - t1) * 1000.0,
+                    retry_payload=item,
+                )
+                await broadcast_event(job.to_progress_event())
+
+    async def _encode_stage() -> None:
+        while True:
+            entry = await rendered_q.get()
+            if entry is None:
+                break
+            idx, item, dest, processed, meta, reserved, prev_ms, err = entry
+            try:
+                if job.cancel_event.is_set() or processed is None:
+                    continue
+                t2 = time.perf_counter()
+                job.update_stage(item.image_path, "encoding_disk")
+                out_path = await scheduler.run_encode_io(
+                    save_exported_image,
+                    processed,
+                    item.image_path,
+                    idx,
+                    settings,
+                    dest_path=dest,
+                    prepared_watermark=prepared_wm,
+                    metadata=meta,
+                )
+                total_ms = prev_ms + (time.perf_counter() - t2) * 1000.0
+                job.mark_item_completed(
+                    item.image_path,
+                    elapsed_ms=total_ms,
+                    output_path=out_path,
+                )
+                await broadcast_event(job.to_progress_event())
+            except Exception as e:
+                job.mark_item_failed(
+                    item.image_path,
+                    str(e),
+                    stage="encoding_disk",
+                    elapsed_ms=prev_ms,
+                    retry_payload=item,
+                )
+                await broadcast_event(job.to_progress_event())
+            finally:
+                del processed
+                if reserved > 0:
+                    memory_tracker.release(reserved)
+
+    dec_tasks = [asyncio.create_task(_decode_stage()) for _ in range(raw_workers)]
+    proc_tasks = [asyncio.create_task(_process_stage()) for _ in range(proc_workers)]
+    enc_tasks = [asyncio.create_task(_encode_stage()) for _ in range(enc_workers)]
+
+    await asyncio.gather(*dec_tasks)
+    for _ in range(proc_workers):
+        await decoded_q.put(None)
+    await asyncio.gather(*proc_tasks)
+    for _ in range(enc_workers):
+        await rendered_q.put(None)
+    await asyncio.gather(*enc_tasks)
+
+    job.mark_finished(cancelled=job.cancel_event.is_set())
+    await broadcast_event(job.to_progress_event())
+    return job.to_summary(include_results=False)
 
 
 @app.post("/api/export/batch")
 async def api_batch_export(req: BatchExportRequest):
-    global _export_cancel_flag, _export_running
-    if _export_running:
+    active = batch_job_manager.get_active_job("export")
+    if active is not None:
         raise HTTPException(status_code=409, detail="Đang có tiến trình xuất ảnh chạy.")
     if not req.items:
         raise HTTPException(status_code=400, detail="Không có ảnh nào để xuất.")
-
-    _export_cancel_flag = False
-    _export_running = True
 
     settings = ExportSettings(
         output_dir=req.output_dir,
@@ -801,87 +1171,54 @@ async def api_batch_export(req: BatchExportRequest):
         rename_template=req.rename_template,
         start_index=req.start_index,
         watermark=WatermarkConfig(**req.watermark.model_dump()),
+        quality_mode=req.quality_mode,
+        preserve_metadata=req.preserve_metadata,
     )
 
-    async def _worker():
-        global _export_running
-        total = len(req.items)
-        t_start = time.perf_counter()
-        exported_paths: List[str] = []
-        errors: List[str] = []
+    job = batch_job_manager.create_job(
+        "export",
+        [it.image_path for it in req.items],
+        metadata={"output_dir": req.output_dir, "format": req.format},
+    )
+    _export_jobs_payloads[job.job_id] = (req, settings)
 
-        try:
-            for idx, item in enumerate(req.items):
-                if _export_cancel_flag:
-                    await broadcast_event(
-                        {
-                            "type": "export_progress",
-                            "status": "cancelled",
-                            "current": idx,
-                            "total": total,
-                            "output_dir": req.output_dir,
-                        }
-                    )
-                    return
+    asyncio.create_task(_run_export_pipeline(job, req.items, settings))
+    return {"started": True, "job_id": job.job_id, "total": len(req.items)}
 
-                fname = Path(item.image_path).name
-                await broadcast_event(
-                    {
-                        "type": "export_progress",
-                        "status": "running",
-                        "current": idx,
-                        "total": total,
-                        "current_file": fname,
-                        "percent": round((idx / total) * 100.0, 1),
-                    }
-                )
 
-                try:
-                    def _export_one():
-                        img, _ = _process_single_image(
-                            image_path=item.image_path,
-                            preset_id=item.preset_id,
-                            xmp_params=item.xmp_params,
-                            adjust_p=item.adjust,
-                            beauty_p=item.beauty,
-                            enhance_p=item.enhance,
-                            max_edge=req.max_long_edge if req.max_long_edge > 0 else 0,
-                            detect_faces=False,
-                            use_cache=False,
-                        )
-                        return save_exported_image(img, item.image_path, idx, settings)
+@app.get("/api/export/{job_id}")
+async def api_get_export_job(job_id: str):
+    job = batch_job_manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình xuất ảnh.")
+    return job.to_summary(include_results=False)
 
-                    out_path = await asyncio.to_thread(_export_one)
-                    exported_paths.append(out_path)
-                except Exception as e:
-                    errors.append(f"{fname}: {e}")
 
-            elapsed = round(time.perf_counter() - t_start, 2)
-            await broadcast_event(
-                {
-                    "type": "export_progress",
-                    "status": "done",
-                    "current": total,
-                    "total": total,
-                    "percent": 100.0,
-                    "exported_count": len(exported_paths),
-                    "errors": errors,
-                    "elapsed_sec": elapsed,
-                    "output_dir": req.output_dir,
-                }
-            )
-        finally:
-            _export_running = False
+@app.post("/api/export/{job_id}/retry")
+async def api_retry_export_job(job_id: str):
+    prev = batch_job_manager.get_job(job_id)
+    saved = _export_jobs_payloads.get(job_id)
+    if prev is None or saved is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình xuất để thử lại.")
+    failed_items: List[ExportItemPayload] = list(prev.failed_items)
+    if not failed_items:
+        raise HTTPException(status_code=400, detail="Không có ảnh lỗi nào để thử lại.")
 
-    asyncio.create_task(_worker())
-    return {"started": True, "total": len(req.items)}
+    orig_req, _ = saved
+    retry_req = orig_req.model_copy(update={"items": failed_items})
+    return await api_batch_export(retry_req)
 
 
 @app.post("/api/export/cancel")
-async def api_cancel_export():
-    global _export_cancel_flag
-    _export_cancel_flag = True
-    return {"cancelling": True}
+async def api_cancel_export(job_id: Optional[str] = Query(default=None)):
+    if job_id:
+        batch_job_manager.cancel_job(job_id)
+        return {"cancelling": True, "job_id": job_id}
+    active = batch_job_manager.get_active_job("export")
+    if active is not None:
+        active.request_cancel()
+        return {"cancelling": True, "job_id": active.job_id}
+    return {"cancelling": False}
 
 
 @app.websocket("/ws/events")

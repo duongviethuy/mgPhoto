@@ -1,10 +1,12 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
-import { ChildProcess, spawn } from 'child_process';
+import { ChildProcess, execFile, spawn } from 'child_process';
 import * as fs from 'fs';
+import * as http from 'http';
 import * as path from 'path';
 
 let mainWindow: BrowserWindow | null = null;
 let backendProcess: ChildProcess | null = null;
+let isShuttingDown = false;
 const BACKEND_PORT = 18765;
 
 function resolveBackendLaunch(): { cmd: string; args: string[]; cwd: string } {
@@ -51,7 +53,47 @@ function resolveBackendLaunch(): { cmd: string; args: string[]; cwd: string } {
   };
 }
 
+function sendGracefulShutdownRequest(timeoutMs = 1200): Promise<void> {
+  return new Promise((resolve) => {
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: BACKEND_PORT,
+        path: '/api/system/shutdown',
+        method: 'POST',
+        timeout: timeoutMs,
+      },
+      (res) => {
+        res.resume();
+        res.on('end', () => resolve());
+      }
+    );
+    req.on('error', () => resolve());
+    req.on('timeout', () => {
+      req.destroy();
+      resolve();
+    });
+    req.end();
+  });
+}
+
+function forceKillProcessTree(pid: number): Promise<void> {
+  return new Promise((resolve) => {
+    if (process.platform === 'win32') {
+      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], () => resolve());
+    } else {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // ignore
+      }
+      resolve();
+    }
+  });
+}
+
 function startBackend() {
+  if (backendProcess) return;
   const { cmd, args, cwd } = resolveBackendLaunch();
 
   backendProcess = spawn(cmd, args, {
@@ -70,20 +112,44 @@ function startBackend() {
   backendProcess.stderr?.on('data', (data) => {
     console.error(`[mgPhoto Engine] ${data.toString().trim()}`);
   });
-  backendProcess.on('exit', (code) => {
-    console.log(`[mgPhoto Engine] exited with code ${code}`);
+  backendProcess.on('exit', (code, signal) => {
+    console.log(`[mgPhoto Engine] exited (code=${code}, signal=${signal})`);
     backendProcess = null;
   });
 }
 
-function stopBackend() {
-  if (backendProcess) {
-    try {
-      backendProcess.kill();
-    } catch {
-      // ignore
+async function stopBackendGracefully(): Promise<void> {
+  const proc = backendProcess;
+  if (!proc) return;
+  const pid = proc.pid;
+  backendProcess = null;
+
+  // 1. Ask FastAPI to cancel running batch jobs, unload DirectML sessions & release thread pools
+  await sendGracefulShutdownRequest(1200);
+
+  // 2. Signal process termination and wait briefly for clean exit
+  const exited = new Promise<boolean>((resolve) => {
+    if (proc.exitCode !== null || proc.killed) {
+      resolve(true);
+      return;
     }
-    backendProcess = null;
+    const timer = setTimeout(() => resolve(false), 1500);
+    proc.once('exit', () => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+    try {
+      proc.kill('SIGTERM');
+    } catch {
+      clearTimeout(timer);
+      resolve(true);
+    }
+  });
+
+  const cleanExit = await exited;
+  // 3. Guarantee zero zombie Python processes on Windows via taskkill /T /F
+  if (!cleanExit && pid) {
+    await forceKillProcessTree(pid);
   }
 }
 
@@ -191,12 +257,18 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
-  stopBackend();
   if (process.platform !== 'darwin') {
     app.quit();
   }
 });
 
-app.on('before-quit', () => {
-  stopBackend();
+app.on('before-quit', (event) => {
+  if (isShuttingDown) return;
+  if (backendProcess) {
+    event.preventDefault();
+    isShuttingDown = true;
+    stopBackendGracefully().finally(() => {
+      app.quit();
+    });
+  }
 });

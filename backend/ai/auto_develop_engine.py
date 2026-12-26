@@ -15,19 +15,30 @@ Combines:
 
 from __future__ import annotations
 
+import asyncio
 import math
+import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
 
 from ai.face_analyzer import face_analyzer
 from ai.model_manager import model_manager
+from core.batch_jobs import BatchJob
+from core.cache_manager import face_mask_cache, scene_analysis_cache
 from core.color_engine import apply_xmp_preset_only
-from core.image_io import load_image_rgb_float
-from core.xmp_parser import HSL_CHANNELS, XMPPreset
+from core.image_io import (
+    FileIdentity,
+    RawDecodeProfile,
+    RawQualityMode,
+    load_image_rgb_float,
+    load_image_with_profile,
+)
+from core.scheduler import scheduler
+from core.xmp_parser import HSL_CHANNELS, XMPPreset, preset_from_override
 
 try:
     import onnxruntime as ort
@@ -140,6 +151,7 @@ def _params_to_xmp_preset(params: Dict[str, Any], preset_id: str) -> XMPPreset:
 class NeuralAutoDevelopEngine:
     def __init__(self) -> None:
         self._cpu_sessions: Dict[str, Any] = {}
+        self._session_lock = threading.Lock()
 
     def _get_cpu_session(self, filename: str) -> Optional[Any]:
         """Load 224x224 IQA Transformer models (MUSIQ, CLIP-IQA+) reliably on CPUExecutionProvider."""
@@ -148,16 +160,18 @@ class NeuralAutoDevelopEngine:
         path = model_manager.get_model_path(filename)
         if not path.exists() or path.stat().st_size < 10_000:
             return None
-        if filename in self._cpu_sessions:
-            return self._cpu_sessions[filename]
-        try:
-            opts = ort.SessionOptions()
-            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-            sess = ort.InferenceSession(str(path), sess_options=opts, providers=["CPUExecutionProvider"])
-            self._cpu_sessions[filename] = sess
-            return sess
-        except Exception:
-            return None
+        with self._session_lock:
+            if filename in self._cpu_sessions:
+                return self._cpu_sessions[filename]
+            try:
+                opts = ort.SessionOptions()
+                opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                opts.intra_op_num_threads = max(1, min(4, scheduler.config.opencv_threads))
+                sess = ort.InferenceSession(str(path), sess_options=opts, providers=["CPUExecutionProvider"])
+                self._cpu_sessions[filename] = sess
+                return sess
+            except Exception:
+                return None
 
     def get_model_availability(self) -> Dict[str, Any]:
         musiq_ok = model_manager.get_model_path("musiq_model.onnx").exists() and (
@@ -237,7 +251,12 @@ class NeuralAutoDevelopEngine:
             # Zero-DCE++ scale_factor=12 requires dims divisible by 12
             small = cv2.resize(rgb_f32, (240, 144), interpolation=cv2.INTER_AREA)
             inp = small.transpose(2, 0, 1)[None].astype(np.float32)
-            out = np.clip(sess.run(None, {sess.get_inputs()[0].name: inp})[0][0].transpose(1, 2, 0), 0.0, 1.0)
+            with scheduler.gpu_slot():
+                out = np.clip(
+                    sess.run(None, {sess.get_inputs()[0].name: inp})[0][0].transpose(1, 2, 0),
+                    0.0,
+                    1.0,
+                )
             m_in = float(np.median(0.2126 * small[..., 0] + 0.7152 * small[..., 1] + 0.0722 * small[..., 2]))
             m_out = float(np.median(0.2126 * out[..., 0] + 0.7152 * out[..., 1] + 0.0722 * out[..., 2]))
             if m_in > 0.03 and m_out > m_in:
@@ -365,13 +384,36 @@ class NeuralAutoDevelopEngine:
     def analyze_scene(
         self,
         rgb_f32: np.ndarray,
+        *,
+        file_identity: Optional[FileIdentity] = None,
     ) -> Tuple[Dict[str, Any], Optional[np.ndarray], Optional[np.ndarray]]:
-        """Detect real faces, build BiSeNet semantic skin mask, and produce detailed Vietnamese diagnosis."""
-        h, w = rgb_f32.shape[:2]
-        u8 = np.clip(rgb_f32 * 255.0 + 0.5, 0, 255).astype(np.uint8)
-        faces = face_analyzer.detect_faces(u8, detector_mode="ensemble_sota", confidence=0.55)
-        face_count = len(faces)
+        """Detect real faces, build BiSeNet semantic skin mask, and produce detailed Vietnamese diagnosis.
 
+        Reuses cached scene analysis & face/skin masks when `file_identity` is provided.
+        """
+        h, w = rgb_f32.shape[:2]
+        parsing_mid = model_manager.get_active_model_id("face_parsing") or "none"
+        cache_key = (file_identity, w, h, parsing_mid, "auto_develop_scene_v2") if file_identity else None
+
+        if cache_key is not None:
+            cached = scene_analysis_cache.get(cache_key)
+            if cached is not None:
+                return cached
+
+        u8 = np.clip(rgb_f32 * 255.0 + 0.5, 0, 255).astype(np.uint8)
+        fm_key = (file_identity, w, h, parsing_mid, "ensemble_sota", 0.55) if file_identity else None
+        cached_fm = face_mask_cache.get(fm_key) if fm_key is not None else None
+
+        if cached_fm is not None:
+            faces, masks = cached_fm
+        else:
+            with scheduler.gpu_slot():
+                faces = face_analyzer.detect_faces(u8, detector_mode="ensemble_sota", confidence=0.55)
+                masks = face_analyzer.build_face_masks(u8, faces) if faces else None
+            if fm_key is not None:
+                face_mask_cache.put(fm_key, (faces, masks))
+
+        face_count = len(faces)
         skin_mask: Optional[np.ndarray] = None
         face_boxes_mask = np.zeros((h, w), dtype=bool)
         if faces:
@@ -380,8 +422,8 @@ class NeuralAutoDevelopEngine:
                 px0, py0 = max(0, fx - int(fw * 0.2)), max(0, fy - int(fh * 0.2))
                 px1, py1 = min(w, fx + fw + int(fw * 0.2)), min(h, fy + fh + int(fh * 0.35))
                 face_boxes_mask[py0:py1, px0:px1] = True
-            masks = face_analyzer.build_face_masks(u8, faces)
-            skin_mask = masks.get("skin")
+            if masks is not None:
+                skin_mask = masks.get("skin")
 
         m = self.extract_scene_metrics(rgb_f32, skin_mask=skin_mask, face_boxes_mask=face_boxes_mask)
 
@@ -511,7 +553,10 @@ class NeuralAutoDevelopEngine:
             "faceCount": face_count,
             "metrics": m,
         }
-        return analysis, skin_mask, face_boxes_mask
+        result_tuple = (analysis, skin_mask, face_boxes_mask)
+        if cache_key is not None:
+            scene_analysis_cache.put(cache_key, result_tuple)
+        return result_tuple
 
     def predict_base_params(
         self,
@@ -818,6 +863,58 @@ class NeuralAutoDevelopEngine:
         }
         return score, m
 
+    def compute_reference_metrics(self, reference_path: Optional[str]) -> Optional[Dict[str, Any]]:
+        """Decode and analyze the reference photo ONCE per batch using the AI_ANALYSIS RAW profile."""
+        if not reference_path or not Path(reference_path).exists():
+            return None
+        ref_fid = FileIdentity.from_path(reference_path)
+        ref_res = load_image_with_profile(
+            reference_path,
+            profile=RawDecodeProfile.AI_ANALYSIS,
+            target_size=420,
+            output_bit_depth=32,
+            quality_mode=RawQualityMode.BALANCED,
+            use_cache=True,
+        )
+        ref_analysis, _, _ = self.analyze_scene(ref_res.image, file_identity=ref_fid)
+        return ref_analysis["metrics"]
+
+    def _build_adaptive_candidates(
+        self,
+        base_pred: Dict[str, Any],
+        analysis: Dict[str, Any],
+        fast_batch: bool,
+    ) -> List[Tuple[str, Dict[str, Any]]]:
+        """Adaptive candidate generation: fewer candidates for clean images, targeted ones for tricky scenes."""
+        issues = set(analysis.get("issues", []))
+        if fast_batch:
+            if not issues:
+                return [("Chuẩn Studio (100%)", base_pred)]
+            cands = [
+                ("Chuẩn Studio (100%)", base_pred),
+                ("Tự nhiên (82%)", self.scale_params(base_pred, 0.82)),
+            ]
+            if "backlit" in issues or "dim_skin" in issues:
+                cand_lift = self.scale_params(base_pred, 0.94)
+                cand_lift["highlights"] = min(base_pred["highlights"] - 8.0, -24.0)
+                cand_lift["hsl_lum"]["Orange"] = min(20.0, base_pred["hsl_lum"]["Orange"] + 3.0)
+                cands.append(("Sáng mặt giữ nền", cand_lift))
+            return cands
+
+        cand_pop = self.scale_params(base_pred, 1.18)
+        cand_pop["highlights"] = min(cand_pop["highlights"], -24.0)
+
+        cand_skin_safe = self.scale_params(base_pred, 0.92)
+        cand_skin_safe["highlights"] = min(base_pred["highlights"] - 10.0, -22.0)
+        cand_skin_safe["hsl_lum"]["Orange"] = min(20.0, base_pred["hsl_lum"]["Orange"] + 4.0)
+
+        return [
+            ("Đề xuất chính (100%)", base_pred),
+            ("Tự nhiên dịu mắt (78%)", self.scale_params(base_pred, 0.78)),
+            ("Trong trẻo & Sáng mặt", cand_skin_safe),
+            ("Nổi khối Studio (118%)", cand_pop),
+        ]
+
     def auto_develop_photo(
         self,
         image_path: str,
@@ -826,6 +923,10 @@ class NeuralAutoDevelopEngine:
         weights: Optional[Dict[str, float]] = None,
         reference_path: Optional[str] = None,
         fast_batch: bool = False,
+        *,
+        precomputed_ref_metrics: Optional[Dict[str, Any]] = None,
+        predecoded_rgb: Optional[np.ndarray] = None,
+        base_xmp_params: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
         eff_weights = dict(DEFAULT_WEIGHTS)
@@ -834,17 +935,40 @@ class NeuralAutoDevelopEngine:
                 if k in weights:
                     eff_weights[k] = float(weights[k])
 
-        rgb = load_image_rgb_float(image_path, max_edge=420, use_cache=True)
-        analysis, skin_mask, face_boxes_mask = self.analyze_scene(rgb)
+        fid = FileIdentity.from_path(image_path)
+        if predecoded_rgb is not None:
+            rgb = predecoded_rgb
+        else:
+            decoded = load_image_with_profile(
+                image_path,
+                profile=RawDecodeProfile.AI_ANALYSIS,
+                target_size=420,
+                output_bit_depth=32,
+                quality_mode=RawQualityMode.BALANCED,
+                use_cache=True,
+            )
+            rgb = decoded.image
 
-        ref_metrics = None
-        if reference_path and Path(reference_path).exists():
-            ref_rgb = load_image_rgb_float(reference_path, max_edge=420, use_cache=True)
-            ref_analysis, _, _ = self.analyze_scene(ref_rgb)
-            ref_metrics = ref_analysis["metrics"]
+        # Evaluate on the same base preset/adjustment state used by final rendering when provided
+        eval_base_rgb = rgb
+        if base_xmp_params is not None:
+            try:
+                base_preset = preset_from_override(base_xmp_params, "base_state")
+                eval_base_rgb = apply_xmp_preset_only(rgb, base_preset)
+            except Exception:
+                eval_base_rgb = rgb
+
+        analysis, skin_mask, face_boxes_mask = self.analyze_scene(
+            eval_base_rgb,
+            file_identity=fid if base_xmp_params is None else None,
+        )
+
+        ref_metrics = precomputed_ref_metrics
+        if ref_metrics is None and reference_path and Path(reference_path).exists():
+            ref_metrics = self.compute_reference_metrics(reference_path)
 
         orig_score, _ = self.evaluate_candidate(
-            rgb,
+            eval_base_rgb,
             analysis["metrics"],
             skin_mask,
             face_boxes_mask,
@@ -854,40 +978,21 @@ class NeuralAutoDevelopEngine:
 
         base_pred = self.predict_base_params(
             analysis,
-            rgb,
+            eval_base_rgb,
             mode=mode,
             custom_prefs=custom_prefs,
             reference_metrics=ref_metrics,
         )
 
-        # Build multi-candidate search space around base prediction
-        if fast_batch:
-            candidate_specs = [
-                ("Chuẩn Studio (100%)", base_pred),
-                ("Tự nhiên (82%)", self.scale_params(base_pred, 0.82)),
-            ]
-        else:
-            cand_pop = self.scale_params(base_pred, 1.18)
-            cand_pop["highlights"] = min(cand_pop["highlights"], -24.0)
+        candidate_specs = self._build_adaptive_candidates(base_pred, analysis, fast_batch)
 
-            cand_skin_safe = self.scale_params(base_pred, 0.92)
-            cand_skin_safe["highlights"] = min(base_pred["highlights"] - 10.0, -22.0)
-            cand_skin_safe["hsl_lum"]["Orange"] = min(20.0, base_pred["hsl_lum"]["Orange"] + 4.0)
-
-            candidate_specs = [
-                ("Đề xuất chính (100%)", base_pred),
-                ("Tự nhiên dịu mắt (78%)", self.scale_params(base_pred, 0.78)),
-                ("Trong trẻo & Sáng mặt", cand_skin_safe),
-                ("Nổi khối Studio (118%)", cand_pop),
-            ]
-
-        # Stage 1: Fast perceptual render & screening of all 4 candidates (~12ms total),
-        # Stage 2: Full Google MUSIQ + CLIP-IQA+ neural verification on top 2 candidates (~180ms)!
+        # Stage 1: Fast perceptual render & screening of candidates,
+        # Stage 2: Full Google MUSIQ + CLIP-IQA+ neural verification on top 2 candidates!
         prelim: List[Tuple[str, Dict[str, Any], np.ndarray, Dict[str, Any], Dict[str, Any]]] = []
         uid = str(time.perf_counter_ns())
         for idx, (label, c_params) in enumerate(candidate_specs):
             preset_obj = _params_to_xmp_preset(c_params, f"cand_{uid}_{idx}")
-            rendered = apply_xmp_preset_only(rgb, preset_obj)
+            rendered = apply_xmp_preset_only(eval_base_rgb, preset_obj)
             c_score_fast, c_metrics = self.evaluate_candidate(
                 rendered,
                 analysis["metrics"],
@@ -966,7 +1071,7 @@ class NeuralAutoDevelopEngine:
         )
 
         return {
-            "image_path": str(Path(image_path).resolve()),
+            "image_path": fid.path,
             "mode": mode,
             "analysis": analysis,
             "originalScore": orig_score,
@@ -991,27 +1096,174 @@ class NeuralAutoDevelopEngine:
         mode: str = "auto",
         custom_prefs: Optional[Dict[str, float]] = None,
         reference_path: Optional[str] = None,
+        base_xmp_by_path: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
-        results = []
+        """Synchronous batch Auto Develop computing reference metrics ONCE and reporting failures."""
+        ref_metrics = self.compute_reference_metrics(reference_path)
+        results: List[Dict[str, Any]] = []
+        failed: List[Dict[str, str]] = []
         use_fast = len(image_paths) > 4
         for p in image_paths:
             try:
+                base_xmp = base_xmp_by_path.get(p) if base_xmp_by_path else None
                 rep = self.auto_develop_photo(
                     p,
                     mode=mode,
                     custom_prefs=custom_prefs,
-                    reference_path=reference_path,
                     fast_batch=use_fast,
+                    precomputed_ref_metrics=ref_metrics,
+                    base_xmp_params=base_xmp,
                 )
                 results.append(rep)
-            except Exception:
-                continue
+            except Exception as e:
+                failed.append({"image_path": p, "error": str(e)})
         return {
             "count": len(results),
+            "failed_count": len(failed),
+            "failed": failed,
             "mode": mode,
-            "matched_to_reference": bool(reference_path),
+            "matched_to_reference": bool(ref_metrics is not None),
             "results": results,
         }
+
+    async def run_batch_job(
+        self,
+        job: BatchJob,
+        image_paths: List[str],
+        mode: str = "auto",
+        custom_prefs: Optional[Dict[str, float]] = None,
+        reference_path: Optional[str] = None,
+        base_xmp_by_path: Optional[Dict[str, Dict[str, Any]]] = None,
+        on_event: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
+    ) -> Dict[str, Any]:
+        """Bounded producer-consumer batch Auto Develop overlapping RAW proxy decode with AI analysis."""
+        job.mark_started()
+        if on_event:
+            await on_event(job.to_progress_event())
+
+        # Compute reference metrics ONCE for the entire batch
+        ref_metrics = None
+        if reference_path and Path(reference_path).exists():
+            job.current_stage = "analyzing_reference"
+            if on_event:
+                await on_event(job.to_progress_event())
+            ref_metrics = await scheduler.run_cpu(self.compute_reference_metrics, reference_path)
+
+        use_fast = len(image_paths) > 4
+        decode_workers = max(1, scheduler.effective_raw_concurrency())
+        analyze_workers = max(1, scheduler.effective_cpu_concurrency())
+        queue_bound = max(2, min(8, scheduler.effective_in_flight_limit() * 2))
+
+        decoded_q: asyncio.Queue[Optional[Tuple[str, Optional[np.ndarray], Optional[str], float]]] = (
+            asyncio.Queue(maxsize=queue_bound)
+        )
+        path_q: asyncio.Queue[Optional[str]] = asyncio.Queue()
+        for p in image_paths:
+            await path_q.put(p)
+        for _ in range(decode_workers):
+            await path_q.put(None)
+
+        async def _decode_worker() -> None:
+            while True:
+                p = await path_q.get()
+                if p is None:
+                    break
+                if job.cancel_event.is_set():
+                    continue
+                t0 = time.perf_counter()
+                job.update_stage(p, "decoding_raw_proxy")
+                try:
+                    res = await scheduler.run_raw_decode(
+                        load_image_with_profile,
+                        p,
+                        RawDecodeProfile.AI_ANALYSIS,
+                        420,
+                        32,
+                        RawQualityMode.BALANCED,
+                        use_cache=True,
+                        cancel_event=job.cancel_event,
+                    )
+                    await decoded_q.put((p, res.image, None, (time.perf_counter() - t0) * 1000.0))
+                except Exception as e:
+                    await decoded_q.put((p, None, str(e), (time.perf_counter() - t0) * 1000.0))
+
+        async def _analyze_worker() -> None:
+            while True:
+                item = await decoded_q.get()
+                if item is None:
+                    break
+                p, rgb, decode_err, decode_ms = item
+                if job.cancel_event.is_set():
+                    continue
+                if decode_err is not None or rgb is None:
+                    job.mark_item_failed(
+                        p,
+                        decode_err or "Failed to decode analysis proxy",
+                        stage="decoding_raw_proxy",
+                        elapsed_ms=decode_ms,
+                        retry_payload=p,
+                    )
+                    if on_event:
+                        await on_event(job.to_progress_event())
+                    continue
+
+                t1 = time.perf_counter()
+                job.update_stage(p, "ai_auto_develop")
+                try:
+                    base_xmp = base_xmp_by_path.get(p) if base_xmp_by_path else None
+                    rep = await scheduler.run_cpu(
+                        self.auto_develop_photo,
+                        p,
+                        mode,
+                        custom_prefs,
+                        None,
+                        None,
+                        use_fast,
+                        precomputed_ref_metrics=ref_metrics,
+                        predecoded_rgb=rgb,
+                        base_xmp_params=base_xmp,
+                    )
+                    total_ms = decode_ms + (time.perf_counter() - t1) * 1000.0
+                    job.mark_item_completed(
+                        p,
+                        elapsed_ms=total_ms,
+                        result_payload=rep,
+                        extra={
+                            "improvement": rep.get("improvement", 0.0),
+                            "score": rep.get("optimizedScore", {}).get("total"),
+                        },
+                    )
+                    if on_event:
+                        ev = job.to_progress_event()
+                        ev["latest_result"] = rep
+                        await on_event(ev)
+                except Exception as e:
+                    total_ms = decode_ms + (time.perf_counter() - t1) * 1000.0
+                    job.mark_item_failed(
+                        p,
+                        str(e),
+                        stage="ai_auto_develop",
+                        elapsed_ms=total_ms,
+                        retry_payload=p,
+                    )
+                    if on_event:
+                        await on_event(job.to_progress_event())
+                finally:
+                    del rgb
+
+        dec_tasks = [asyncio.create_task(_decode_worker()) for _ in range(decode_workers)]
+        ana_tasks = [asyncio.create_task(_analyze_worker()) for _ in range(analyze_workers)]
+
+        await asyncio.gather(*dec_tasks)
+        for _ in range(analyze_workers):
+            await decoded_q.put(None)
+        await asyncio.gather(*ana_tasks)
+
+        job.mark_finished(cancelled=job.cancel_event.is_set())
+        summary = job.to_summary(include_results=True)
+        if on_event:
+            await on_event(job.to_progress_event())
+        return summary
 
 
 neural_auto_develop = NeuralAutoDevelopEngine()

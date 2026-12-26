@@ -10,6 +10,7 @@ import numpy as np
 
 from .face_analyzer import DetectedFace, face_analyzer
 from .model_manager import model_manager
+from core.scheduler import scheduler
 
 _FFHQ_512_TEMPLATE = np.array(
     [
@@ -70,7 +71,8 @@ def _tiled_onnx_denoise(
                 tile_pad = tile
 
             blob = np.transpose(tile_pad, (2, 0, 1))[None, ...].astype(np.float32)
-            pred = sess.run(None, {inp_name: blob})[0][0]
+            with scheduler.gpu_slot():
+                pred = sess.run(None, {inp_name: blob})[0][0]
             pred_hwc = np.clip(np.transpose(pred, (1, 2, 0)), 0.0, 1.0)
 
             if pred_hwc.shape[0] != tile_pad.shape[0] or pred_hwc.shape[1] != tile_pad.shape[1]:
@@ -144,7 +146,8 @@ def _run_face_restore_aligned(
         dtype = np.float64 if "double" in inp1.type else np.float32
         feed[inp1.name] = np.array([float(np.clip(fidelity, 0.0, 1.0))], dtype=dtype)
 
-    pred = sess.run(None, feed)[0][0]
+    with scheduler.gpu_slot():
+        pred = sess.run(None, feed)[0][0]
     restored_bgr = np.clip((np.transpose(pred, (1, 2, 0)) + 1.0) * 0.5, 0.0, 1.0)
     if restored_bgr.shape[0] != target_sz or restored_bgr.shape[1] != target_sz:
         restored_bgr = cv2.resize(restored_bgr, (target_sz, target_sz), interpolation=cv2.INTER_AREA)

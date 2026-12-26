@@ -17,6 +17,7 @@ import {
   AIModelItem,
   AdjustState,
   AlbumSummary,
+  AutoDevelopProgressEvent,
   BeautyState,
   ComboPreset,
   cloneXMP,
@@ -75,10 +76,11 @@ interface AppStore {
   lutStrength: number;
   toastMessage: string | null;
 
-  // Modals & Live Export
+  // Modals & Live Export / Batch Auto-Develop
   exportModalOpen: boolean;
   settingsModalOpen: boolean;
   exportProgress: ExportProgressEvent | null;
+  autoDevelopProgress: AutoDevelopProgressEvent | null;
 
   // Actions
   setBackendReady: (ready: boolean, gpu?: GPUInfo | null) => void;
@@ -153,6 +155,7 @@ interface AppStore {
   setExportModalOpen: (v: boolean) => void;
   setSettingsModalOpen: (v: boolean) => void;
   setExportProgress: (ev: ExportProgressEvent | null) => void;
+  setAutoDevelopProgress: (ev: AutoDevelopProgressEvent | null) => void;
 }
 
 function cloneEdit(edit: PhotoEditState): PhotoEditState {
@@ -214,6 +217,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   exportModalOpen: false,
   settingsModalOpen: false,
   exportProgress: null,
+  autoDevelopProgress: null,
 
   setBackendReady: (ready, gpu) =>
     set((s) => ({ backendReady: ready, gpuInfo: gpu !== undefined ? gpu : s.gpuInfo })),
@@ -989,4 +993,5 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setExportModalOpen: (v) => set({ exportModalOpen: v }),
   setSettingsModalOpen: (v) => set({ settingsModalOpen: v }),
   setExportProgress: (ev) => set({ exportProgress: ev }),
+  setAutoDevelopProgress: (ev) => set({ autoDevelopProgress: ev }),
 }));

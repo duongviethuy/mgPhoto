@@ -83,6 +83,8 @@ export const ImageViewport: React.FC = () => {
     });
     worker.onmessage = (e: MessageEvent) => {
       if (e.data?.type === 'histogram' && e.data.histogram) {
+        // Drop stale histogram responses from earlier frames
+        if (typeof e.data.id === 'number' && e.data.id < histReqRef.current) return;
         setHistogram(e.data.histogram);
       }
     };

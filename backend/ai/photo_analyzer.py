@@ -15,7 +15,8 @@ import cv2
 import numpy as np
 
 from ai.face_analyzer import face_analyzer
-from core.image_io import load_image_rgb_float
+from core.image_io import RawDecodeProfile, RawQualityMode, load_image_with_profile
+from core.scheduler import scheduler
 
 
 def _compute_image_stats(rgb_float: np.ndarray, detect_faces: bool = True) -> Dict[str, Any]:
@@ -55,7 +56,8 @@ def _compute_image_stats(rgb_float: np.ndarray, detect_faces: bool = True) -> Di
     face_lum: Optional[float] = None
     if detect_faces:
         try:
-            faces = face_analyzer.detect_faces(u8, detector_mode="yoloface_8n", confidence=0.52)
+            with scheduler.gpu_slot():
+                faces = face_analyzer.detect_faces(u8, detector_mode="yoloface_8n", confidence=0.52)
             face_count = len(faces)
             if faces:
                 f_lums = []
@@ -92,7 +94,15 @@ def analyze_single_photo(
     reference_stats: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Analyze a photo and compute tailored Lightroom XMP adjustments + Vietnamese scene diagnostics."""
-    rgb = load_image_rgb_float(image_path, max_edge=480, use_cache=True)
+    decoded = load_image_with_profile(
+        image_path,
+        profile=RawDecodeProfile.AI_ANALYSIS,
+        target_size=480,
+        output_bit_depth=32,
+        quality_mode=RawQualityMode.BALANCED,
+        use_cache=True,
+    )
+    rgb = decoded.image
     st = _compute_image_stats(rgb, detect_faces=True)
 
     tags: List[str] = []
@@ -228,21 +238,31 @@ def analyze_batch_album(
     image_paths: List[str],
     reference_path: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Analyze every photo in an album individually (optionally matching brightness & WB to a reference photo)."""
+    """Analyze every photo in an album individually (computing reference stats ONCE and reporting failures)."""
     ref_stats = None
     if reference_path and Path(reference_path).exists():
-        ref_rgb = load_image_rgb_float(reference_path, max_edge=480, use_cache=True)
-        ref_stats = _compute_image_stats(ref_rgb, detect_faces=True)
+        ref_res = load_image_with_profile(
+            reference_path,
+            profile=RawDecodeProfile.AI_ANALYSIS,
+            target_size=480,
+            output_bit_depth=32,
+            quality_mode=RawQualityMode.BALANCED,
+            use_cache=True,
+        )
+        ref_stats = _compute_image_stats(ref_res.image, detect_faces=True)
 
     results = []
+    failed = []
     for p in image_paths:
         try:
             results.append(analyze_single_photo(p, reference_stats=ref_stats))
-        except Exception:
-            continue
+        except Exception as e:
+            failed.append({"image_path": p, "error": str(e)})
 
     return {
         "count": len(results),
+        "failed_count": len(failed),
+        "failed": failed,
         "matched_to_reference": bool(ref_stats is not None),
         "results": results,
     }

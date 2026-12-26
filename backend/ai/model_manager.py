@@ -5,11 +5,14 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import httpx
+import numpy as np
 
 try:
     import onnxruntime as ort
@@ -345,8 +348,11 @@ class ModelManager:
         self.models_dir = models_dir
         self.models_dir.mkdir(parents=True, exist_ok=True)
         STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
         self._download_state: Dict[str, Dict[str, Any]] = {}
         self._sessions: Dict[str, Any] = {}
+        self._session_meta: Dict[str, Dict[str, Any]] = {}
+        self._fallback_count = 0
         self._active_models: Dict[str, str] = self._load_prefs()
 
     def _load_prefs(self) -> Dict[str, str]:
@@ -377,8 +383,21 @@ class ModelManager:
             dml_available = "DmlExecutionProvider" in providers
             cuda_available = "CUDAExecutionProvider" in providers
 
-        gpu_accelerated = dml_available or cuda_available
-        if dml_available:
+        with self._lock:
+            loaded_providers: Dict[str, str] = {
+                fn: meta.get("active_provider", "CPUExecutionProvider")
+                for fn, meta in self._session_meta.items()
+            }
+            any_gpu_loaded = any(
+                p in ("DmlExecutionProvider", "CUDAExecutionProvider")
+                for p in loaded_providers.values()
+            )
+            all_cpu_fallback = bool(loaded_providers) and not any_gpu_loaded
+
+        gpu_accelerated = (dml_available or cuda_available) and not all_cpu_fallback
+        if all_cpu_fallback:
+            label = "CPU (Fallback — DirectML không khả dụng cho session hiện tại)"
+        elif dml_available:
             label = "DirectX 12 GPU (DirectML — Mọi dòng máy)"
         elif cuda_available:
             label = "NVIDIA CUDA GPU"
@@ -388,9 +407,34 @@ class ModelManager:
         return {
             "onnxruntime_installed": ort is not None,
             "cuda_available": gpu_accelerated,
-            "dml_available": dml_available,
+            "dml_available": dml_available and not all_cpu_fallback,
             "providers": providers,
             "device_label": label,
+            "loaded_sessions": loaded_providers,
+            "cpu_fallback_count": self._fallback_count,
+        }
+
+    def get_runtime_health(self) -> Dict[str, Any]:
+        with self._lock:
+            sessions_info = {}
+            for fn, meta in self._session_meta.items():
+                runs = meta.get("runs", 0)
+                avg_ms = round(meta.get("total_ms", 0.0) / runs, 2) if runs > 0 else 0.0
+                sessions_info[fn] = {
+                    "active_provider": meta.get("active_provider"),
+                    "providers": meta.get("providers", []),
+                    "is_gpu": meta.get("active_provider") in ("DmlExecutionProvider", "CUDAExecutionProvider"),
+                    "init_ms": meta.get("init_ms", 0.0),
+                    "runs": runs,
+                    "avg_ms": avg_ms,
+                    "last_used_ago_sec": round(max(0.0, time.time() - meta.get("last_used", time.time())), 1),
+                    "warmed_up": meta.get("warmed_up", False),
+                }
+        return {
+            "gpu": self.get_gpu_info(),
+            "loaded_count": len(sessions_info),
+            "fallback_count": self._fallback_count,
+            "sessions": sessions_info,
         }
 
     def get_model_path(self, filename: str) -> Path:
@@ -432,45 +476,156 @@ class ModelManager:
         sess = self.get_onnx_session(spec.primary_file)
         return mid, sess
 
-    def get_onnx_session(self, filename: str) -> Optional[Any]:
+    def get_onnx_session(
+        self,
+        filename: str,
+        *,
+        force_cpu: bool = False,
+        explicit_path: Optional[Path] = None,
+    ) -> Optional[Any]:
+        """Thread-safe lazy ONNX session initializer with accurate provider reporting and CPU fallback."""
         if ort is None:
             return None
-        path = self.get_model_path(filename)
-        if not path.exists() or path.stat().st_size < 100_000:
+        path = explicit_path if explicit_path is not None else self.get_model_path(filename)
+        min_bytes = 20_000 if filename == "zero_dce.onnx" else 50_000
+        if not path.exists() or path.stat().st_size < min_bytes:
             return None
-        if filename in self._sessions:
-            return self._sessions[filename]
 
-        avail = ort.get_available_providers()
-        sess_opts = ort.SessionOptions()
-        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        cache_key = f"{filename}:cpu" if force_cpu else filename
+        with self._lock:
+            if cache_key in self._sessions:
+                if cache_key in self._session_meta:
+                    self._session_meta[cache_key]["last_used"] = time.time()
+                return self._sessions[cache_key]
 
-        chosen: List[Any] = []
-        if "DmlExecutionProvider" in avail:
-            # DirectML requires sequential execution & disabled mem_pattern for peak speed and stability
-            sess_opts.enable_mem_pattern = False
-            sess_opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-            chosen.append("DmlExecutionProvider")
-        elif "CUDAExecutionProvider" in avail:
-            chosen.append(
-                (
-                    "CUDAExecutionProvider",
-                    {
-                        "arena_extend_strategy": "kSameAsRequested",
-                        "gpu_mem_limit": 4 * 1024 * 1024 * 1024,
-                    },
+            t0 = time.perf_counter()
+            avail = ort.get_available_providers()
+            sess_opts = ort.SessionOptions()
+            sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+
+            chosen: List[Any] = []
+            want_gpu = not force_cpu
+            if want_gpu and "DmlExecutionProvider" in avail:
+                # DirectML requires sequential execution & disabled mem_pattern for peak speed and stability
+                sess_opts.enable_mem_pattern = False
+                sess_opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+                chosen.append("DmlExecutionProvider")
+            elif want_gpu and "CUDAExecutionProvider" in avail:
+                chosen.append(
+                    (
+                        "CUDAExecutionProvider",
+                        {
+                            "arena_extend_strategy": "kSameAsRequested",
+                            "gpu_mem_limit": 4 * 1024 * 1024 * 1024,
+                        },
+                    )
                 )
-            )
-        chosen.append("CPUExecutionProvider")
+            chosen.append("CPUExecutionProvider")
 
+            fell_back = False
+            try:
+                sess = ort.InferenceSession(str(path), sess_options=sess_opts, providers=chosen)
+            except Exception:
+                fell_back = want_gpu and len(chosen) > 1
+                if fell_back:
+                    self._fallback_count += 1
+                cpu_opts = ort.SessionOptions()
+                cpu_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                sess = ort.InferenceSession(
+                    str(path), sess_options=cpu_opts, providers=["CPUExecutionProvider"]
+                )
+
+            actual_providers = list(sess.get_providers())
+            active_provider = actual_providers[0] if actual_providers else "CPUExecutionProvider"
+            if want_gpu and active_provider == "CPUExecutionProvider" and not fell_back:
+                if "DmlExecutionProvider" in avail or "CUDAExecutionProvider" in avail:
+                    self._fallback_count += 1
+
+            init_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            self._sessions[cache_key] = sess
+            self._session_meta[cache_key] = {
+                "filename": filename,
+                "active_provider": active_provider,
+                "providers": actual_providers,
+                "init_ms": init_ms,
+                "runs": 0,
+                "total_ms": 0.0,
+                "last_used": time.time(),
+                "warmed_up": False,
+            }
+            return sess
+
+    def record_inference(self, filename: str, elapsed_ms: float) -> None:
+        with self._lock:
+            meta = self._session_meta.get(filename)
+            if meta is not None:
+                meta["runs"] = meta.get("runs", 0) + 1
+                meta["total_ms"] = meta.get("total_ms", 0.0) + float(elapsed_ms)
+                meta["last_used"] = time.time()
+
+    def warmup_model(self, filename: str, dummy_shape: Optional[tuple[int, ...]] = None) -> Dict[str, Any]:
+        """Run a tiny dummy forward pass to compile DirectML/ORT kernels ahead of batch work."""
+        sess = self.get_onnx_session(filename)
+        if sess is None:
+            return {"ok": False, "filename": filename, "reason": "not_installed"}
+        t0 = time.perf_counter()
         try:
-            sess = ort.InferenceSession(str(path), sess_options=sess_opts, providers=chosen)
-        except Exception:
-            sess = ort.InferenceSession(
-                str(path), sess_options=sess_opts, providers=["CPUExecutionProvider"]
-            )
-        self._sessions[filename] = sess
-        return sess
+            feed: Dict[str, np.ndarray] = {}
+            for inp in sess.get_inputs():
+                if dummy_shape is not None and len(feed) == 0:
+                    shape = list(dummy_shape)
+                else:
+                    shape = [
+                        (d if isinstance(d, int) and d > 0 else (1 if i == 0 else 256))
+                        for i, d in enumerate(inp.shape)
+                    ]
+                dtype = np.float64 if "double" in inp.type else np.float32
+                feed[inp.name] = np.zeros(shape, dtype=dtype)
+            sess.run(None, feed)
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            with self._lock:
+                if filename in self._session_meta:
+                    self._session_meta[filename]["warmed_up"] = True
+                    self._session_meta[filename]["last_used"] = time.time()
+            return {
+                "ok": True,
+                "filename": filename,
+                "elapsed_ms": elapsed_ms,
+                "active_provider": self._session_meta.get(filename, {}).get("active_provider"),
+            }
+        except Exception as e:
+            return {"ok": False, "filename": filename, "reason": str(e)}
+
+    def unload_session(self, filename: str) -> bool:
+        with self._lock:
+            removed = self._sessions.pop(filename, None) is not None
+            self._session_meta.pop(filename, None)
+            removed_cpu = self._sessions.pop(f"{filename}:cpu", None) is not None
+            self._session_meta.pop(f"{filename}:cpu", None)
+            return removed or removed_cpu
+
+    def unload_unused_sessions(self, max_idle_sec: float = 300.0) -> int:
+        """Release idle ONNX sessions to free RAM/VRAM under memory pressure."""
+        now = time.time()
+        unloaded = 0
+        with self._lock:
+            stale = [
+                key
+                for key, meta in self._session_meta.items()
+                if (now - meta.get("last_used", now)) >= max_idle_sec
+            ]
+            for key in stale:
+                self._sessions.pop(key, None)
+                self._session_meta.pop(key, None)
+                unloaded += 1
+        return unloaded
+
+    def unload_all_sessions(self) -> int:
+        with self._lock:
+            n = len(self._sessions)
+            self._sessions.clear()
+            self._session_meta.clear()
+            return n
 
     def list_catalog(self) -> Dict[str, Any]:
         models_list = []
