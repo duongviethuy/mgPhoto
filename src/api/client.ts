@@ -1,0 +1,253 @@
+import {
+  AutoDevelopMode,
+  AutoDevelopReport,
+  CustomAutoDevelopPrefs,
+  ScoringWeights,
+} from '../ai/types';
+import {
+  AICatalogResponse,
+  AlbumSummary,
+  ComboPreset,
+  FaceBox,
+  GPUInfo,
+  PhotoAnalysisResult,
+  PhotoEditState,
+  PhotoItem,
+  PresetSummary,
+  WatermarkSettings,
+} from '../types';
+
+export const BACKEND_URL = 'http://127.0.0.1:18765';
+export const WS_URL = 'ws://127.0.0.1:18765/ws/events';
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${BACKEND_URL}${path}`, {
+    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    ...init,
+  });
+  if (!res.ok) {
+    const msg = await res.text().catch(() => res.statusText);
+    throw new Error(msg || `HTTP ${res.status}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  health: () => request<{ status: string; gpu: GPUInfo }>('/api/health'),
+
+  getConfig: () =>
+    request<{
+      preset_folder: string;
+      last_album_folder: string;
+      recent_albums?: AlbumSummary[];
+    }>('/api/config'),
+
+  scanAlbum: (folder_path: string) =>
+    request<{
+      folder: string;
+      album_name: string;
+      count: number;
+      photos: PhotoItem[];
+      sub_albums: AlbumSummary[];
+      recent_albums: AlbumSummary[];
+    }>('/api/album/scan', {
+      method: 'POST',
+      body: JSON.stringify({ folder_path }),
+    }),
+
+  addPhotoFiles: (file_paths: string[]) =>
+    request<{ count: number; photos: PhotoItem[] }>('/api/album/files', {
+      method: 'POST',
+      body: JSON.stringify({ file_paths }),
+    }),
+
+  uploadPhotoFiles: async (files: FileList | File[]) => {
+    const fd = new FormData();
+    Array.from(files).forEach((f) => fd.append('files', f));
+    const res = await fetch(`${BACKEND_URL}/api/album/upload`, {
+      method: 'POST',
+      body: fd,
+    });
+    if (!res.ok) {
+      throw new Error(await res.text());
+    }
+    return res.json() as Promise<{ count: number; photos: PhotoItem[] }>;
+  },
+
+  scanPresets: (folder_path: string) =>
+    request<{ folder: string; count: number; presets: PresetSummary[] }>('/api/presets/scan', {
+      method: 'POST',
+      body: JSON.stringify({ folder_path }),
+    }),
+
+  thumbUrl: (path: string, size = 220) =>
+    `${BACKEND_URL}/api/image/thumb?path=${encodeURIComponent(path)}&size=${size}`,
+
+  originalUrl: (path: string, maxEdge = 1600) =>
+    `${BACKEND_URL}/api/image/original?path=${encodeURIComponent(path)}&max_edge=${maxEdge}`,
+
+  presetPreviewUrl: (imagePath: string, presetId: string, size = 160) =>
+    `${BACKEND_URL}/api/presets/preview?image_path=${encodeURIComponent(
+      imagePath
+    )}&preset_id=${encodeURIComponent(presetId)}&size=${size}`,
+
+  renderPreview: (
+    image_path: string,
+    edit: PhotoEditState,
+    detect_faces = false,
+    max_edge = 1400,
+    skip_color = false,
+    signal?: AbortSignal
+  ) =>
+    request<{
+      image_base64: string;
+      faces: FaceBox[];
+      width: number;
+      height: number;
+      elapsed_ms: number;
+    }>('/api/render/preview', {
+      method: 'POST',
+      signal,
+      body: JSON.stringify({
+        image_path,
+        preset_id: edit.preset_id,
+        xmp_params: edit.xmp,
+        adjust: edit.adjust,
+        beauty: edit.beauty,
+        enhance: edit.enhance,
+        max_edge,
+        detect_faces,
+        skip_color,
+      }),
+    }),
+
+  listCombos: () => request<{ combos: ComboPreset[] }>('/api/combos'),
+
+  saveCombo: (combo: Omit<ComboPreset, 'id'> & { id?: string }) =>
+    request<{ combo: ComboPreset; combos: ComboPreset[] }>('/api/combos', {
+      method: 'POST',
+      body: JSON.stringify(combo),
+    }),
+
+  deleteCombo: (id: string) =>
+    request<{ combos: ComboPreset[] }>(`/api/combos/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  getAIModels: () => request<AICatalogResponse>('/api/ai/models'),
+
+  selectAIModel: (category: string, model_id: string) =>
+    request<AICatalogResponse>('/api/ai/models/select', {
+      method: 'POST',
+      body: JSON.stringify({ category, model_id }),
+    }),
+
+  downloadAIModel: (modelId: string) =>
+    request<{ started: boolean; model_id: string }>(
+      `/api/ai/models/${encodeURIComponent(modelId)}/download`,
+      { method: 'POST' }
+    ),
+
+  deleteAIModel: (modelId: string) =>
+    request<AICatalogResponse>(`/api/ai/models/${encodeURIComponent(modelId)}`, {
+      method: 'DELETE',
+    }),
+
+  analyzePhoto: (image_path: string, reference_path?: string | null) =>
+    request<PhotoAnalysisResult>('/api/ai/analyze-photo', {
+      method: 'POST',
+      body: JSON.stringify({
+        image_path,
+        reference_path: reference_path ?? null,
+      }),
+    }),
+
+  analyzeBatch: (image_paths: string[], reference_path?: string | null) =>
+    request<{
+      count: number;
+      matched_to_reference: boolean;
+      results: PhotoAnalysisResult[];
+    }>('/api/ai/analyze-batch', {
+      method: 'POST',
+      body: JSON.stringify({
+        image_paths,
+        reference_path: reference_path ?? null,
+      }),
+    }),
+
+  autoDevelopPhoto: (payload: {
+    image_path: string;
+    mode?: AutoDevelopMode;
+    custom_prefs?: CustomAutoDevelopPrefs;
+    weights?: ScoringWeights;
+    reference_path?: string | null;
+    fast_batch?: boolean;
+  }) =>
+    request<AutoDevelopReport>('/api/ai/auto-develop', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  autoDevelopBatch: (payload: {
+    image_paths: string[];
+    mode?: AutoDevelopMode;
+    custom_prefs?: CustomAutoDevelopPrefs;
+    reference_path?: string | null;
+  }) =>
+    request<{
+      count: number;
+      mode: AutoDevelopMode;
+      matched_to_reference: boolean;
+      results: AutoDevelopReport[];
+    }>('/api/ai/auto-develop-batch', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  startBatchExport: (payload: {
+    items: Array<{
+      image_path: string;
+      preset_id: string | null;
+      xmp_params?: PhotoEditState['xmp'];
+      adjust: PhotoEditState['adjust'];
+      beauty: PhotoEditState['beauty'];
+      enhance: PhotoEditState['enhance'];
+    }>;
+    output_dir: string;
+    format: 'jpg' | 'png';
+    quality: number;
+    max_long_edge: number;
+    rename_enabled: boolean;
+    rename_template: string;
+    start_index: number;
+    watermark: WatermarkSettings;
+  }) =>
+    request<{ started: boolean; total: number }>('/api/export/batch', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  cancelExport: () => request<{ cancelling: boolean }>('/api/export/cancel', { method: 'POST' }),
+};
+
+export async function pickFolderDialog(title: string): Promise<string | null> {
+  if (window.mgElectron?.selectFolder) {
+    return window.mgElectron.selectFolder(title);
+  }
+  const entered = window.prompt(title);
+  return entered ? entered.trim() : null;
+}
+
+export async function pickImageFileDialog(title: string): Promise<string | null> {
+  if (window.mgElectron?.selectImageFile) {
+    return window.mgElectron.selectImageFile(title);
+  }
+  const entered = window.prompt(title);
+  return entered ? entered.trim() : null;
+}
+
+export async function openFolderInExplorer(folderPath: string): Promise<void> {
+  if (window.mgElectron?.openFolder) {
+    await window.mgElectron.openFolder(folderPath);
+  }
+}

@@ -1,0 +1,13 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+numpy>=1.26.0,<2.3.0
+scipy>=1.14.0
+opencv-python>=4.10.0
+rawpy>=0.24.0
+Pillow>=11.0.0
+onnxruntime-directml>=1.20.0
+pyinstaller>=6.11.0
+mediapipe>=0.10.18
+httpx>=0.28.0
+pydantic>=2.10.0
+pytest>=8.3.0

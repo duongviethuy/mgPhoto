@@ -1,0 +1,45 @@
+# Node / Frontend
+node_modules/
+dist/
+dist-electron/
+release/
+*.tsbuildinfo
+
+# Python / Backend
+backend/.venv/
+backend/venv/
+backend/__pycache__/
+backend/**/__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+backend/dist/
+backend/build/
+*.spec
+
+# AI Models & Local Storage (large binary weights)
+backend/models/*.onnx
+backend/models/*.onnx.data
+backend/models/*.task
+backend/models/*.part
+backend/storage/
+
+# Logs & Temp
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+tmp/
+.cache/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
