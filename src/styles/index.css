@@ -51,6 +51,17 @@ input[type='range'].studio-slider::-webkit-slider-thumb:hover {
   box-shadow: 0 2px 6px rgba(37, 99, 235, 0.35);
 }
 
+/* Focus ring when tabbing onto ColorGradientSlider native range input */
+input[type='range'].color-gradient-range:focus-visible + div {
+  transform: translate(-50%, -50%) scale(1.18);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.4), 0 1px 4px rgba(0, 0, 0, 0.5);
+  border-color: #2563eb;
+}
+
+input[type='range'].color-gradient-range:hover + div {
+  transform: translate(-50%, -50%) scale(1.12);
+}
+
 /* Thin subtle scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

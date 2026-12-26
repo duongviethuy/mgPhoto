@@ -35,7 +35,15 @@ import { gradingHueSatToRgb } from '../engine/colorScience';
 import { parseCubeLUT } from '../engine/lutEngine';
 import { useAppStore } from '../store/useAppStore';
 import { FaceDetectorMode, HSL_CHANNELS } from '../types';
+import { ColorGradientSlider } from './ColorGradientSlider';
 import { LiveHistogram } from './LiveHistogram';
+import {
+  BASIC_TONE_GRADIENTS,
+  HUE_SPECTRUM_GRADIENT,
+  PRESENCE_GRADIENTS,
+  WHITE_BALANCE_GRADIENTS,
+  getHslGradient,
+} from './sliderGradients';
 
 interface SliderRowProps {
   label: string;
@@ -159,7 +167,7 @@ export const AdjustPanel: React.FC = () => {
     detail: false,
     calibration: false,
   });
-  const [hslTab, setHslTab] = useState<'hsl_hue' | 'hsl_sat' | 'hsl_lum'>('hsl_hue');
+  const [hslTab, setHslTab] = useState<'hsl_hue' | 'hsl_sat' | 'hsl_lum' | 'all'>('hsl_hue');
   const [aiMode, setAiMode] = useState<AutoDevelopMode>('auto');
   const [customPrefs, setCustomPrefs] = useState<CustomAutoDevelopPrefs>(DEFAULT_CUSTOM_PREFS);
   const [analyzingSingle, setAnalyzingSingle] = useState(false);
@@ -212,12 +220,46 @@ export const AdjustPanel: React.FC = () => {
     setAnalyzingBatch(matchReference ? 'match' : 'auto');
     try {
       const refPath = matchReference && activePhoto ? activePhoto.path : null;
-      const startRes = await api.startAutoDevelopBatch({
-        image_paths: photos.map((p) => p.path),
-        mode: aiMode,
-        custom_prefs: customPrefs,
-        reference_path: refPath,
-      });
+      let startRes: { started: boolean; job_id: string; total: number } | null = null;
+      try {
+        startRes = await api.startAutoDevelopBatch({
+          image_paths: photos.map((p) => p.path),
+          mode: aiMode,
+          custom_prefs: customPrefs,
+          reference_path: refPath,
+        });
+      } catch (startErr: any) {
+        const msg = String(startErr?.message || startErr || '');
+        if (msg.includes('Not Found') || msg.includes('404')) {
+          // Graceful fallback when connected to an earlier backend instance without /start job endpoint
+          let done = 0;
+          for (const p of photos) {
+            setOptProgress({
+              stage: `Tối ưu Neural AI (${done + 1}/${photos.length}): ${p.name}`,
+              percent: Math.round(((done + 0.5) / photos.length) * 100),
+            });
+            try {
+              const report = await AutoDevelopEngine.run(api.originalUrl(p.path, 480), aiMode, {
+                imagePath: p.path,
+                referencePath: refPath,
+                fastBatch: photos.length > 4,
+                customPrefs,
+              });
+              applyAutoDevelopReport(p.id, report, 100);
+              done++;
+            } catch {
+              // continue remaining photos
+            }
+          }
+          showToast(
+            matchReference
+              ? `Đã khớp sáng & màu theo ảnh mẫu cho ${done}/${photos.length} ảnh!`
+              : `Đã tự động phân tích & cân màu AI riêng từng ảnh cho ${done}/${photos.length} ảnh!`
+          );
+          return;
+        }
+        throw startErr;
+      }
 
       // Wait for completion via polling fallback in case WS misses final packet
       const jobId = startRes.job_id;
@@ -496,25 +538,139 @@ export const AdjustPanel: React.FC = () => {
                   </div>
 
                   <div className="pt-1 border-t border-[#F1F3F6] space-y-2">
-                    <SliderRow label="Nhiệt độ màu (Temp)" value={xmp.temp} min={-100} max={100} onChange={(v) => updateActiveXMP({ temp: v })} onReset={() => updateActiveXMP({ temp: 0 })} />
-                    <SliderRow label="Sắc thái (Tint)" value={xmp.tint} min={-100} max={100} onChange={(v) => updateActiveXMP({ tint: v })} onReset={() => updateActiveXMP({ tint: 0 })} />
+                    <ColorGradientSlider
+                      label="Nhiệt độ màu (Temp)"
+                      value={xmp.temp}
+                      min={-100}
+                      max={100}
+                      gradient={WHITE_BALANCE_GRADIENTS.temp.gradient}
+                      showCenterTick={WHITE_BALANCE_GRADIENTS.temp.showCenterTick}
+                      onChange={(v) => updateActiveXMP({ temp: v })}
+                      onReset={() => updateActiveXMP({ temp: 0 })}
+                    />
+                    <ColorGradientSlider
+                      label="Sắc thái (Tint)"
+                      value={xmp.tint}
+                      min={-100}
+                      max={100}
+                      gradient={WHITE_BALANCE_GRADIENTS.tint.gradient}
+                      showCenterTick={WHITE_BALANCE_GRADIENTS.tint.showCenterTick}
+                      onChange={(v) => updateActiveXMP({ tint: v })}
+                      onReset={() => updateActiveXMP({ tint: 0 })}
+                    />
                   </div>
 
                   <div className="pt-1 border-t border-[#F1F3F6] space-y-2">
-                    <SliderRow label="Phơi sáng (Exposure)" value={xmp.exposure} min={-3} max={3} step={0.05} suffix=" EV" onChange={(v) => updateActiveXMP({ exposure: v })} onReset={() => updateActiveXMP({ exposure: 0 })} />
-                    <SliderRow label="Tương phản (Contrast)" value={xmp.contrast} min={-100} max={100} onChange={(v) => updateActiveXMP({ contrast: v })} onReset={() => updateActiveXMP({ contrast: 0 })} />
-                    <SliderRow label="Vùng sáng (Highlights)" value={xmp.highlights} min={-100} max={100} onChange={(v) => updateActiveXMP({ highlights: v })} onReset={() => updateActiveXMP({ highlights: 0 })} />
-                    <SliderRow label="Vùng tối (Shadows)" value={xmp.shadows} min={-100} max={100} onChange={(v) => updateActiveXMP({ shadows: v })} onReset={() => updateActiveXMP({ shadows: 0 })} />
-                    <SliderRow label="Điểm trắng (Whites)" value={xmp.whites} min={-100} max={100} onChange={(v) => updateActiveXMP({ whites: v })} onReset={() => updateActiveXMP({ whites: 0 })} />
-                    <SliderRow label="Điểm đen (Blacks)" value={xmp.blacks} min={-100} max={100} onChange={(v) => updateActiveXMP({ blacks: v })} onReset={() => updateActiveXMP({ blacks: 0 })} />
+                    <ColorGradientSlider
+                      label="Phơi sáng (Exposure)"
+                      value={xmp.exposure}
+                      min={-3}
+                      max={3}
+                      step={0.05}
+                      suffix=" EV"
+                      gradient={BASIC_TONE_GRADIENTS.exposure.gradient}
+                      showCenterTick={BASIC_TONE_GRADIENTS.exposure.showCenterTick}
+                      onChange={(v) => updateActiveXMP({ exposure: v })}
+                      onReset={() => updateActiveXMP({ exposure: 0 })}
+                    />
+                    <ColorGradientSlider
+                      label="Tương phản (Contrast)"
+                      value={xmp.contrast}
+                      min={-100}
+                      max={100}
+                      gradient={BASIC_TONE_GRADIENTS.contrast.gradient}
+                      showCenterTick={BASIC_TONE_GRADIENTS.contrast.showCenterTick}
+                      onChange={(v) => updateActiveXMP({ contrast: v })}
+                      onReset={() => updateActiveXMP({ contrast: 0 })}
+                    />
+                    <ColorGradientSlider
+                      label="Vùng sáng (Highlights)"
+                      value={xmp.highlights}
+                      min={-100}
+                      max={100}
+                      gradient={BASIC_TONE_GRADIENTS.highlights.gradient}
+                      showCenterTick={BASIC_TONE_GRADIENTS.highlights.showCenterTick}
+                      onChange={(v) => updateActiveXMP({ highlights: v })}
+                      onReset={() => updateActiveXMP({ highlights: 0 })}
+                    />
+                    <ColorGradientSlider
+                      label="Vùng tối (Shadows)"
+                      value={xmp.shadows}
+                      min={-100}
+                      max={100}
+                      gradient={BASIC_TONE_GRADIENTS.shadows.gradient}
+                      showCenterTick={BASIC_TONE_GRADIENTS.shadows.showCenterTick}
+                      onChange={(v) => updateActiveXMP({ shadows: v })}
+                      onReset={() => updateActiveXMP({ shadows: 0 })}
+                    />
+                    <ColorGradientSlider
+                      label="Điểm trắng (Whites)"
+                      value={xmp.whites}
+                      min={-100}
+                      max={100}
+                      gradient={BASIC_TONE_GRADIENTS.whites.gradient}
+                      showCenterTick={BASIC_TONE_GRADIENTS.whites.showCenterTick}
+                      onChange={(v) => updateActiveXMP({ whites: v })}
+                      onReset={() => updateActiveXMP({ whites: 0 })}
+                    />
+                    <ColorGradientSlider
+                      label="Điểm đen (Blacks)"
+                      value={xmp.blacks}
+                      min={-100}
+                      max={100}
+                      gradient={BASIC_TONE_GRADIENTS.blacks.gradient}
+                      showCenterTick={BASIC_TONE_GRADIENTS.blacks.showCenterTick}
+                      onChange={(v) => updateActiveXMP({ blacks: v })}
+                      onReset={() => updateActiveXMP({ blacks: 0 })}
+                    />
                   </div>
 
                   <div className="pt-1 border-t border-[#F1F3F6] space-y-2">
-                    <SliderRow label="Kết cấu (Texture)" value={xmp.texture} min={-100} max={100} onChange={(v) => updateActiveXMP({ texture: v })} onReset={() => updateActiveXMP({ texture: 0 })} />
-                    <SliderRow label="Độ trong (Clarity)" value={xmp.clarity} min={-100} max={100} onChange={(v) => updateActiveXMP({ clarity: v })} onReset={() => updateActiveXMP({ clarity: 0 })} />
-                    <SliderRow label="Khử sương mù (Dehaze)" value={xmp.dehaze} min={-100} max={100} onChange={(v) => updateActiveXMP({ dehaze: v })} onReset={() => updateActiveXMP({ dehaze: 0 })} />
-                    <SliderRow label="Độ rực (Vibrance)" value={xmp.vibrance} min={-100} max={100} onChange={(v) => updateActiveXMP({ vibrance: v })} onReset={() => updateActiveXMP({ vibrance: 0 })} />
-                    <SliderRow label="Bão hòa (Saturation)" value={xmp.saturation} min={-100} max={100} onChange={(v) => updateActiveXMP({ saturation: v })} onReset={() => updateActiveXMP({ saturation: 0 })} />
+                    <ColorGradientSlider
+                      label="Kết cấu (Texture)"
+                      value={xmp.texture}
+                      min={-100}
+                      max={100}
+                      gradient={PRESENCE_GRADIENTS.texture.gradient}
+                      onChange={(v) => updateActiveXMP({ texture: v })}
+                      onReset={() => updateActiveXMP({ texture: 0 })}
+                    />
+                    <ColorGradientSlider
+                      label="Độ trong (Clarity)"
+                      value={xmp.clarity}
+                      min={-100}
+                      max={100}
+                      gradient={PRESENCE_GRADIENTS.clarity.gradient}
+                      onChange={(v) => updateActiveXMP({ clarity: v })}
+                      onReset={() => updateActiveXMP({ clarity: 0 })}
+                    />
+                    <ColorGradientSlider
+                      label="Khử sương mù (Dehaze)"
+                      value={xmp.dehaze}
+                      min={-100}
+                      max={100}
+                      gradient={PRESENCE_GRADIENTS.dehaze.gradient}
+                      onChange={(v) => updateActiveXMP({ dehaze: v })}
+                      onReset={() => updateActiveXMP({ dehaze: 0 })}
+                    />
+                    <ColorGradientSlider
+                      label="Độ rực (Vibrance)"
+                      value={xmp.vibrance}
+                      min={-100}
+                      max={100}
+                      gradient={PRESENCE_GRADIENTS.vibrance.gradient}
+                      onChange={(v) => updateActiveXMP({ vibrance: v })}
+                      onReset={() => updateActiveXMP({ vibrance: 0 })}
+                    />
+                    <ColorGradientSlider
+                      label="Bão hòa (Saturation)"
+                      value={xmp.saturation}
+                      min={-100}
+                      max={100}
+                      gradient={PRESENCE_GRADIENTS.saturation.gradient}
+                      onChange={(v) => updateActiveXMP({ saturation: v })}
+                      onReset={() => updateActiveXMP({ saturation: 0 })}
+                    />
                   </div>
                 </div>
               )}
@@ -549,38 +705,88 @@ export const AdjustPanel: React.FC = () => {
               )}
             </section>
 
-            {/* 3. HSL (8 CHANNELS) */}
+            {/* 3. HSL – COLOR MIXER (8 CHANNELS + HUE / SATURATION / LUMINANCE / ALL) */}
             <section ref={(el) => { sectionRefs.current.hsl = el; }}>
               <AccordionHeader id="hsl" title="Màu sắc HSL (8 kênh)" icon={<Palette className="w-3.5 h-3.5 text-pink-500" />} />
               {openSections.hsl && (
                 <div className="p-3 space-y-2.5 bg-white">
-                  <div className="grid grid-cols-3 bg-[#F1F3F6] p-0.5 rounded-lg text-[11px] font-semibold">
-                    {([['hsl_hue', 'Sắc độ (H)'], ['hsl_sat', 'Bão hòa (S)'], ['hsl_lum', 'Độ sáng (L)']] as const).map(([k, lbl]) => (
+                  <div className="grid grid-cols-4 bg-[#F1F3F6] p-0.5 rounded-lg text-[10.5px] font-semibold">
+                    {(
+                      [
+                        ['hsl_hue', 'Sắc độ'],
+                        ['hsl_sat', 'Bão hòa'],
+                        ['hsl_lum', 'Độ sáng'],
+                        ['all', 'Tất cả'],
+                      ] as const
+                    ).map(([k, lbl]) => (
                       <button
                         key={k}
                         onClick={() => setHslTab(k)}
                         className={`py-1 rounded-md transition-all ${
-                          hslTab === k ? 'bg-white text-[#111827] shadow-sm' : 'text-[#6B7280] hover:text-[#111827]'
+                          hslTab === k
+                            ? 'bg-white text-[#111827] shadow-sm'
+                            : 'text-[#6B7280] hover:text-[#111827]'
                         }`}
                       >
                         {lbl}
                       </button>
                     ))}
                   </div>
-                  <div className="space-y-2">
-                    {HSL_CHANNELS.map((ch) => (
-                      <SliderRow
-                        key={ch}
-                        label={HSL_LABELS[ch].vi}
-                        dotColor={HSL_LABELS[ch].color}
-                        value={xmp[hslTab][ch] ?? 0}
-                        min={-100}
-                        max={100}
-                        onChange={(v) => updateActiveHSL(hslTab, ch, v)}
-                        onReset={() => updateActiveHSL(hslTab, ch, 0)}
-                      />
-                    ))}
-                  </div>
+
+                  {hslTab === 'all' ? (
+                    <div className="space-y-3">
+                      {(
+                        [
+                          ['hsl_hue', 'Sắc độ (Hue)'],
+                          ['hsl_sat', 'Bão hòa (Saturation)'],
+                          ['hsl_lum', 'Độ sáng (Luminance)'],
+                        ] as const
+                      ).map(([propKey, groupTitle]) => (
+                        <div key={propKey} className="space-y-2 pt-1.5 first:pt-0 border-t first:border-t-0 border-[#F1F3F6]">
+                          <div className="text-[10px] font-bold uppercase tracking-wide text-[#6B7280]">
+                            {groupTitle}
+                          </div>
+                          {HSL_CHANNELS.map((ch) => {
+                            const grad = getHslGradient(propKey, ch);
+                            return (
+                              <ColorGradientSlider
+                                key={`${propKey}_${ch}`}
+                                label={HSL_LABELS[ch].vi}
+                                dotColor={HSL_LABELS[ch].color}
+                                value={xmp[propKey][ch] ?? 0}
+                                min={-100}
+                                max={100}
+                                gradient={grad.gradient}
+                                showCenterTick={grad.showCenterTick}
+                                onChange={(v) => updateActiveHSL(propKey, ch, v)}
+                                onReset={() => updateActiveHSL(propKey, ch, 0)}
+                              />
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {HSL_CHANNELS.map((ch) => {
+                        const grad = getHslGradient(hslTab, ch);
+                        return (
+                          <ColorGradientSlider
+                            key={ch}
+                            label={HSL_LABELS[ch].vi}
+                            dotColor={HSL_LABELS[ch].color}
+                            value={xmp[hslTab][ch] ?? 0}
+                            min={-100}
+                            max={100}
+                            gradient={grad.gradient}
+                            showCenterTick={grad.showCenterTick}
+                            onChange={(v) => updateActiveHSL(hslTab, ch, v)}
+                            onReset={() => updateActiveHSL(hslTab, ch, 0)}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </section>
@@ -594,21 +800,21 @@ export const AdjustPanel: React.FC = () => {
                     <span>Vùng tối (Shadows)</span>
                     <span className="w-4 h-4 rounded-full border border-black/15" style={{ backgroundColor: shadowSwatch }} />
                   </div>
-                  <SliderRow label="Màu vùng tối (Hue)" value={xmp.split_shadow_hue} min={0} max={360} suffix="°" onChange={(v) => updateActiveXMP({ split_shadow_hue: v })} onReset={() => updateActiveXMP({ split_shadow_hue: 0 })} />
+                  <ColorGradientSlider label="Màu vùng tối (Hue)" value={xmp.split_shadow_hue} min={0} max={360} suffix="°" gradient={HUE_SPECTRUM_GRADIENT.gradient} showCenterTick={false} onChange={(v) => updateActiveXMP({ split_shadow_hue: v })} onReset={() => updateActiveXMP({ split_shadow_hue: 0 })} />
                   <SliderRow label="Đậm vùng tối (Sat)" value={xmp.split_shadow_sat} min={0} max={100} onChange={(v) => updateActiveXMP({ split_shadow_sat: v })} onReset={() => updateActiveXMP({ split_shadow_sat: 0 })} />
 
                   <div className="flex items-center justify-between text-[10.5px] font-bold text-[#6B7280] uppercase pt-1">
                     <span>Vùng sáng (Highlights)</span>
                     <span className="w-4 h-4 rounded-full border border-black/15" style={{ backgroundColor: highlightSwatch }} />
                   </div>
-                  <SliderRow label="Màu vùng sáng (Hue)" value={xmp.split_highlight_hue} min={0} max={360} suffix="°" onChange={(v) => updateActiveXMP({ split_highlight_hue: v })} onReset={() => updateActiveXMP({ split_highlight_hue: 0 })} />
+                  <ColorGradientSlider label="Màu vùng sáng (Hue)" value={xmp.split_highlight_hue} min={0} max={360} suffix="°" gradient={HUE_SPECTRUM_GRADIENT.gradient} showCenterTick={false} onChange={(v) => updateActiveXMP({ split_highlight_hue: v })} onReset={() => updateActiveXMP({ split_highlight_hue: 0 })} />
                   <SliderRow label="Đậm vùng sáng (Sat)" value={xmp.split_highlight_sat} min={0} max={100} onChange={(v) => updateActiveXMP({ split_highlight_sat: v })} onReset={() => updateActiveXMP({ split_highlight_sat: 0 })} />
 
                   <div className="flex items-center justify-between text-[10.5px] font-bold text-[#6B7280] uppercase pt-1">
                     <span>Trung tính (Midtones)</span>
                     <span className="w-4 h-4 rounded-full border border-black/15" style={{ backgroundColor: midtoneSwatch }} />
                   </div>
-                  <SliderRow label="Màu Midtone (Hue)" value={xmp.cg_midtone_hue} min={0} max={360} suffix="°" onChange={(v) => updateActiveXMP({ cg_midtone_hue: v })} onReset={() => updateActiveXMP({ cg_midtone_hue: 0 })} />
+                  <ColorGradientSlider label="Màu Midtone (Hue)" value={xmp.cg_midtone_hue} min={0} max={360} suffix="°" gradient={HUE_SPECTRUM_GRADIENT.gradient} showCenterTick={false} onChange={(v) => updateActiveXMP({ cg_midtone_hue: v })} onReset={() => updateActiveXMP({ cg_midtone_hue: 0 })} />
                   <SliderRow label="Đậm Midtone (Sat)" value={xmp.cg_midtone_sat} min={0} max={100} onChange={(v) => updateActiveXMP({ cg_midtone_sat: v })} onReset={() => updateActiveXMP({ cg_midtone_sat: 0 })} />
                   <SliderRow label="Cân bằng (Balance)" value={xmp.split_balance} min={-100} max={100} onChange={(v) => updateActiveXMP({ split_balance: v })} onReset={() => updateActiveXMP({ split_balance: 0 })} />
                 </div>
