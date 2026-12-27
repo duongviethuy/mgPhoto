@@ -5,7 +5,9 @@
  */
 
 import { computePerceptualWBGains, gradingHueSatToRgb } from './colorScience';
-import { HSL_CHANNELS, XMPParams } from '../types';
+import { HSL_CHANNELS, LocalMask, XMPParams } from '../types';
+
+const MAX_LOCAL_MASKS = 12;
 
 const VERTEX_SHADER = `#version 300 es
 in vec2 a_pos;
@@ -54,6 +56,18 @@ uniform float u_amount;
 uniform float u_autoScale;
 uniform float u_autoOffset;
 
+// Local Masking (up to 12 simultaneous non-destructive masks)
+uniform int u_maskCount;
+uniform float u_aspect;
+uniform vec4 u_maskMeta[12];    // x=type(0=radial,1=rect,2=linear), y=feather(0..1), z=opacity(0..1), w=inverted(0/1)
+uniform vec4 u_maskGeom0[12];   // radial/rect: cx, cy, rx, ry; linear: x1, y1, x2, y2
+uniform vec4 u_maskGeom1[12];   // x=cos(rot), y=sin(rot)
+uniform vec4 u_maskLight0[12];  // exposure, contrast, highlights, shadows
+uniform vec4 u_maskLight1[12];  // whites, blacks, temp, tint
+uniform vec4 u_maskColor0[12];  // hue(-0.5..0.5), saturation, vibrance, colorOverlayAmt(0..1)
+uniform vec4 u_maskColor1[12];  // overlayR, overlayG, overlayB, unused
+uniform vec4 u_maskDetail[12];  // texture, clarity, sharpness, unused
+
 float luma(vec3 c) {
   return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
@@ -74,7 +88,7 @@ vec3 hsv2rgb(vec3 c) {
 
 void main() {
   vec3 orig = texture(u_image, v_uv).rgb;
-  if (u_amount <= 0.001 && u_hasLut3D < 0.5) {
+  if (u_amount <= 0.001 && u_hasLut3D < 0.5 && u_maskCount == 0) {
     outColor = vec4(orig, 1.0);
     return;
   }
@@ -213,6 +227,132 @@ void main() {
   }
 
   vec3 finalRgb = mix(orig, c, u_amount);
+
+  // 12. Non-Destructive Local Masks (evaluated sequentially in list order, identical to Python export)
+  if (u_maskCount > 0) {
+    vec2 ts = u_texelSize;
+    vec3 blurWide = (
+      texture(u_image, v_uv + vec2(ts.x * 2.2, 0.0)).rgb +
+      texture(u_image, v_uv - vec2(ts.x * 2.2, 0.0)).rgb +
+      texture(u_image, v_uv + vec2(0.0, ts.y * 2.2)).rgb +
+      texture(u_image, v_uv - vec2(0.0, ts.y * 2.2)).rgb
+    ) * 0.25;
+    vec3 blurFine = (
+      texture(u_image, v_uv + vec2(ts.x, 0.0)).rgb +
+      texture(u_image, v_uv - vec2(ts.x, 0.0)).rgb +
+      texture(u_image, v_uv + vec2(0.0, ts.y)).rgb +
+      texture(u_image, v_uv - vec2(0.0, ts.y)).rgb
+    ) * 0.25;
+    vec3 diffWide = orig - blurWide;
+    vec3 diffFine = orig - blurFine;
+
+    for (int i = 0; i < 12; i++) {
+      if (i >= u_maskCount) break;
+      vec4 meta = u_maskMeta[i];
+      vec4 g0 = u_maskGeom0[i];
+      vec4 g1 = u_maskGeom1[i];
+      float f = clamp(meta.y, 0.001, 1.0);
+      float cov = 0.0;
+
+      if (meta.x > 1.5) {
+        // Linear gradient
+        vec2 v = vec2((g0.z - g0.x) * u_aspect, g0.w - g0.y);
+        float len2 = max(dot(v, v), 1e-6);
+        float t = dot(vec2((v_uv.x - g0.x) * u_aspect, v_uv.y - g0.y), v) / len2;
+        float hw = 0.5 * f;
+        cov = 1.0 - smoothstep(0.5 - hw, 0.5 + hw, t);
+      } else {
+        vec2 dp = vec2((v_uv.x - g0.x) * u_aspect, v_uv.y - g0.y);
+        float lx = dp.x * g1.x + dp.y * g1.y;
+        float ly = -dp.x * g1.y + dp.y * g1.x;
+        float hx = max(g0.z * u_aspect, 1e-4);
+        float hy = max(g0.w, 1e-4);
+        float d = meta.x > 0.5
+          ? max(abs(lx) / hx, abs(ly) / hy)
+          : length(vec2(lx / hx, ly / hy));
+        float inner = max(0.0, 1.0 - f);
+        cov = 1.0 - smoothstep(inner, 1.0, d);
+      }
+
+      if (meta.w > 0.5) cov = 1.0 - cov;
+      cov = clamp(cov * meta.z, 0.0, 1.0);
+      if (cov <= 0.0005) continue;
+
+      vec3 mc = finalRgb;
+      vec4 l0 = u_maskLight0[i];
+      vec4 l1 = u_maskLight1[i];
+      vec4 col0 = u_maskColor0[i];
+      vec4 col1 = u_maskColor1[i];
+      vec4 det = u_maskDetail[i];
+
+      // Temp & Tint
+      if (abs(l1.z) > 1e-4 || abs(l1.w) > 1e-4) {
+        vec3 wbG = vec3(
+          1.0 + l1.z * 0.18 + l1.w * 0.06,
+          1.0 - l1.w * 0.12,
+          1.0 - l1.z * 0.18 + l1.w * 0.06
+        );
+        mc = clamp(mc * wbG, 0.0, 1.0);
+      }
+      // Exposure
+      if (abs(l0.x) > 1e-4) {
+        mc = clamp(mc * exp2(l0.x), 0.0, 1.0);
+      }
+      // Contrast
+      if (abs(l0.y) > 1e-4) {
+        mc = clamp((mc - 0.5) * (1.0 + l0.y * 0.65) + 0.5, 0.0, 1.0);
+      }
+      // Highlights / Shadows / Whites / Blacks
+      if (abs(l0.z) > 1e-4 || abs(l0.w) > 1e-4 || abs(l1.x) > 1e-4 || abs(l1.y) > 1e-4) {
+        float ml = luma(mc);
+        float wHl = smoothstep(0.45, 0.95, ml);
+        float wSh = 1.0 - smoothstep(0.05, 0.55, ml);
+        float wWh = smoothstep(0.70, 1.0, ml);
+        float wBl = 1.0 - smoothstep(0.0, 0.30, ml);
+        float dTone = l0.z * 0.30 * wHl + l0.w * 0.35 * wSh + l1.x * 0.25 * wWh + l1.y * 0.25 * wBl;
+        mc = clamp(mc + dTone, 0.0, 1.0);
+      }
+      // Hue shift
+      if (abs(col0.x) > 0.0005) {
+        vec3 mhv = rgb2hsv(mc);
+        mhv.x = fract(mhv.x + col0.x);
+        mc = clamp(hsv2rgb(mhv), 0.0, 1.0);
+      }
+      // Vibrance & Saturation
+      if (abs(col0.z) > 1e-4 || abs(col0.y) > 1e-4) {
+        float ml = luma(mc);
+        if (abs(col0.z) > 1e-4) {
+          float mx = max(mc.r, max(mc.g, mc.b));
+          float mn = min(mc.r, min(mc.g, mc.b));
+          float se = (mx - mn) / max(mx, 1e-5);
+          float wv = (1.0 - se) * (1.0 - 0.35 * se);
+          mc = clamp(mix(vec3(ml), mc, 1.0 + col0.z * 0.65 * wv), 0.0, 1.0);
+        }
+        if (abs(col0.y) > 1e-4) {
+          mc = clamp(mix(vec3(ml), mc, 1.0 + col0.y), 0.0, 1.0);
+        }
+      }
+      // Real Color Overlay
+      if (col0.w > 1e-4) {
+        mc = clamp(mix(mc, col1.rgb, col0.w * 0.65), 0.0, 1.0);
+      }
+      // Detail: Clarity, Texture, Sharpness
+      if (abs(det.y) > 1e-4) {
+        float ml = luma(mc);
+        float midM = 4.0 * ml * (1.0 - ml);
+        mc = clamp(mc + diffWide * (det.y * 0.65) * midM, 0.0, 1.0);
+      }
+      if (abs(det.x) > 1e-4) {
+        mc = clamp(mc + diffWide * (det.x * 0.45), 0.0, 1.0);
+      }
+      if (det.z > 1e-4) {
+        mc = clamp(mc + diffFine * (det.z * 0.85), 0.0, 1.0);
+      }
+
+      finalRgb = mix(finalRgb, mc, cov);
+    }
+  }
+
   outColor = vec4(clamp(finalRgb, 0.0, 1.0), 1.0);
 }
 `;
@@ -319,6 +459,7 @@ export class WebGLColorEngine {
   private uniforms: Record<string, WebGLUniformLocation | null> = {};
   private imgWidth = 1;
   private imgHeight = 1;
+  private maxTextureSize = 4096;
   private hasTexture = false;
   private hasLut3D = false;
   private lut3DSize = 2;
@@ -333,6 +474,7 @@ export class WebGLColorEngine {
     });
     if (!gl) throw new Error('WebGL2 unavailable');
     this.gl = gl;
+    this.maxTextureSize = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 4096;
 
     this.histCanvas = document.createElement('canvas');
     this.histCanvas.width = 160;
@@ -421,6 +563,16 @@ export class WebGLColorEngine {
       'u_amount',
       'u_autoScale',
       'u_autoOffset',
+      'u_maskCount',
+      'u_aspect',
+      'u_maskMeta',
+      'u_maskGeom0',
+      'u_maskGeom1',
+      'u_maskLight0',
+      'u_maskLight1',
+      'u_maskColor0',
+      'u_maskColor1',
+      'u_maskDetail',
     ];
     for (const n of names) {
       this.uniforms[n] = gl.getUniformLocation(prog, n);
@@ -457,11 +609,39 @@ export class WebGLColorEngine {
     return tex;
   }
 
-  uploadImage(source: HTMLImageElement | HTMLCanvasElement): void {
+  getMaxTextureSize(): number {
+    return this.maxTextureSize;
+  }
+
+  getUploadedDimensions(): { width: number; height: number } {
+    return { width: this.imgWidth, height: this.imgHeight };
+  }
+
+  uploadImage(source: HTMLImageElement | HTMLCanvasElement | ImageBitmap): void {
     const gl = this.gl;
-    const w = source instanceof HTMLImageElement ? source.naturalWidth : source.width;
-    const h = source instanceof HTMLImageElement ? source.naturalHeight : source.height;
-    if (w <= 0 || h <= 0) return;
+    const rawW = source instanceof HTMLImageElement ? source.naturalWidth : source.width;
+    const rawH = source instanceof HTMLImageElement ? source.naturalHeight : source.height;
+    if (rawW <= 0 || rawH <= 0) return;
+
+    // Guard against GPU MAX_TEXTURE_SIZE overflow
+    let uploadSrc: HTMLImageElement | HTMLCanvasElement | ImageBitmap = source;
+    let w = rawW;
+    let h = rawH;
+    if (w > this.maxTextureSize || h > this.maxTextureSize) {
+      const s = this.maxTextureSize / Math.max(w, h);
+      w = Math.max(1, Math.floor(w * s));
+      h = Math.max(1, Math.floor(h * s));
+      const down = document.createElement('canvas');
+      down.width = w;
+      down.height = h;
+      const ctx = down.getContext('2d');
+      if (ctx) {
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(source, 0, 0, w, h);
+        uploadSrc = down;
+      }
+    }
 
     this.imgWidth = w;
     this.imgHeight = h;
@@ -471,7 +651,11 @@ export class WebGLColorEngine {
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.imageTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, uploadSrc);
+    // Trilinear mipmap filtering for crisp downscaling; LINEAR kept for magnification
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     this.hasTexture = true;
   }
 
@@ -499,7 +683,7 @@ export class WebGLColorEngine {
     this.hasLut3D = true;
   }
 
-  render(params: XMPParams, presetAmount: number, lutStrength = 100): number {
+  render(params: XMPParams, presetAmount: number, lutStrength = 100, masks: LocalMask[] = []): number {
     if (!this.hasTexture) return 0;
     const t0 = performance.now();
     const gl = this.gl;
@@ -750,6 +934,94 @@ export class WebGLColorEngine {
     gl.uniform1f(this.uniforms.u_vignette, params.vignette_amount / 100);
     gl.uniform1f(this.uniforms.u_grayscale, params.convert_to_grayscale ? 1.0 : 0.0);
     gl.uniform1f(this.uniforms.u_amount, amt);
+
+    // 8. Local Masks Uniforms (up to 12 simultaneous active masks)
+    const activeMasks = (masks || [])
+      .filter((m) => m && m.enabled && m.visible && (m.opacity ?? 100) > 0.05)
+      .slice(0, MAX_LOCAL_MASKS);
+
+    gl.uniform1i(this.uniforms.u_maskCount, activeMasks.length);
+    gl.uniform1f(this.uniforms.u_aspect, this.imgWidth / Math.max(1, this.imgHeight));
+
+    if (activeMasks.length > 0) {
+      const meta = new Float32Array(MAX_LOCAL_MASKS * 4);
+      const geom0 = new Float32Array(MAX_LOCAL_MASKS * 4);
+      const geom1 = new Float32Array(MAX_LOCAL_MASKS * 4);
+      const light0 = new Float32Array(MAX_LOCAL_MASKS * 4);
+      const light1 = new Float32Array(MAX_LOCAL_MASKS * 4);
+      const color0 = new Float32Array(MAX_LOCAL_MASKS * 4);
+      const color1 = new Float32Array(MAX_LOCAL_MASKS * 4);
+      const detail = new Float32Array(MAX_LOCAL_MASKS * 4);
+
+      const parseHex = (hex: string): [number, number, number] => {
+        const s = (hex || '#3B82F6').replace('#', '').trim();
+        const full = s.length === 3 ? s.split('').map((ch) => ch + ch).join('') : s;
+        if (full.length !== 6) return [0.231, 0.51, 0.965];
+        const n = parseInt(full, 16);
+        if (!Number.isFinite(n)) return [0.231, 0.51, 0.965];
+        return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+      };
+
+      for (let i = 0; i < activeMasks.length; i++) {
+        const m = activeMasks[i];
+        const o = i * 4;
+        const typeNum = m.type === 'linear' ? 2 : m.type === 'rectangle' ? 1 : 0;
+        meta[o + 0] = typeNum;
+        meta[o + 1] = clamp01((m.feather ?? 50) / 100);
+        meta[o + 2] = clamp01((m.opacity ?? 100) / 100);
+        meta[o + 3] = m.inverted ? 1.0 : 0.0;
+
+        const g = m.geometry;
+        if (m.type === 'linear') {
+          geom0[o + 0] = g.x1;
+          geom0[o + 1] = g.y1;
+          geom0[o + 2] = g.x2;
+          geom0[o + 3] = g.y2;
+        } else {
+          geom0[o + 0] = g.cx;
+          geom0[o + 1] = g.cy;
+          geom0[o + 2] = Math.max(0.005, g.rx);
+          geom0[o + 3] = Math.max(0.005, g.ry);
+        }
+        const rad = ((g.rotation || 0) * Math.PI) / 180;
+        geom1[o + 0] = Math.cos(rad);
+        geom1[o + 1] = Math.sin(rad);
+
+        const a = m.adjustments;
+        light0[o + 0] = a.exposure || 0;
+        light0[o + 1] = (a.contrast || 0) / 100;
+        light0[o + 2] = (a.highlights || 0) / 100;
+        light0[o + 3] = (a.shadows || 0) / 100;
+
+        light1[o + 0] = (a.whites || 0) / 100;
+        light1[o + 1] = (a.blacks || 0) / 100;
+        light1[o + 2] = (a.temp || 0) / 100;
+        light1[o + 3] = (a.tint || 0) / 100;
+
+        color0[o + 0] = (a.hue || 0) / 360;
+        color0[o + 1] = (a.saturation || 0) / 100;
+        color0[o + 2] = (a.vibrance || 0) / 100;
+        color0[o + 3] = clamp01((a.color_overlay_amount || 0) / 100);
+
+        const [or, og, ob] = parseHex(a.color_overlay);
+        color1[o + 0] = or;
+        color1[o + 1] = og;
+        color1[o + 2] = ob;
+
+        detail[o + 0] = (a.texture || 0) / 100;
+        detail[o + 1] = (a.clarity || 0) / 100;
+        detail[o + 2] = (a.sharpness || 0) / 150;
+      }
+
+      gl.uniform4fv(this.uniforms.u_maskMeta, meta);
+      gl.uniform4fv(this.uniforms.u_maskGeom0, geom0);
+      gl.uniform4fv(this.uniforms.u_maskGeom1, geom1);
+      gl.uniform4fv(this.uniforms.u_maskLight0, light0);
+      gl.uniform4fv(this.uniforms.u_maskLight1, light1);
+      gl.uniform4fv(this.uniforms.u_maskColor0, color0);
+      gl.uniform4fv(this.uniforms.u_maskColor1, color1);
+      gl.uniform4fv(this.uniforms.u_maskDetail, detail);
+    }
 
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     return Math.max(0.5, +(performance.now() - t0).toFixed(1));

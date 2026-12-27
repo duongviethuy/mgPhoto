@@ -47,6 +47,7 @@ from core.color_engine import (
     apply_xmp_preset_only,
 )
 from core.crop_transform import apply_crop_and_rotate
+from core.local_masks import apply_local_masks
 from core.exporter import (
     ExportSettings,
     PreparedWatermark,
@@ -61,6 +62,7 @@ from core.image_io import (
     RawQualityMode,
     discover_sub_albums,
     encode_rgb_float_to_jpeg,
+    extract_image_metadata,
     inspect_photo_files,
     load_image_rgb_float,
     load_image_with_profile,
@@ -212,6 +214,51 @@ class EnhancePayload(BaseModel):
     sharpen: float = 0.0
 
 
+class MaskGeometryPayload(BaseModel):
+    cx: float = 0.5
+    cy: float = 0.5
+    rx: float = 0.22
+    ry: float = 0.22
+    rotation: float = 0.0
+    x1: float = 0.5
+    y1: float = 0.15
+    x2: float = 0.5
+    y2: float = 0.75
+
+
+class MaskAdjustmentsPayload(BaseModel):
+    exposure: float = 0.0
+    contrast: float = 0.0
+    highlights: float = 0.0
+    shadows: float = 0.0
+    whites: float = 0.0
+    blacks: float = 0.0
+    temp: float = 0.0
+    tint: float = 0.0
+    hue: float = 0.0
+    saturation: float = 0.0
+    vibrance: float = 0.0
+    color_overlay: str = "#3B82F6"
+    color_overlay_amount: float = 0.0
+    texture: float = 0.0
+    clarity: float = 0.0
+    sharpness: float = 0.0
+
+
+class LocalMaskPayload(BaseModel):
+    id: str = ""
+    name: str = ""
+    type: str = "radial"
+    enabled: bool = True
+    visible: bool = True
+    inverted: bool = False
+    opacity: float = 100.0
+    feather: float = 50.0
+    show_overlay: bool = False
+    geometry: MaskGeometryPayload = Field(default_factory=MaskGeometryPayload)
+    adjustments: MaskAdjustmentsPayload = Field(default_factory=MaskAdjustmentsPayload)
+
+
 class RenderPreviewRequest(BaseModel):
     image_path: str
     preset_id: Optional[str] = None
@@ -219,6 +266,7 @@ class RenderPreviewRequest(BaseModel):
     adjust: AdjustPayload = Field(default_factory=AdjustPayload)
     beauty: BeautyPayload = Field(default_factory=BeautyPayload)
     enhance: EnhancePayload = Field(default_factory=EnhancePayload)
+    masks: List[LocalMaskPayload] = Field(default_factory=list)
     max_edge: int = 1400
     detect_faces: bool = False
     skip_color: bool = False  # True when WebGL2 GPU shader grades color at 120 FPS in frontend!
@@ -253,6 +301,7 @@ class ExportItemPayload(BaseModel):
     adjust: AdjustPayload = Field(default_factory=AdjustPayload)
     beauty: BeautyPayload = Field(default_factory=BeautyPayload)
     enhance: EnhancePayload = Field(default_factory=EnhancePayload)
+    masks: List[LocalMaskPayload] = Field(default_factory=list)
 
 
 class BatchExportRequest(BaseModel):
@@ -342,6 +391,7 @@ def _process_single_image(
     beauty_p: BeautyPayload,
     enhance_p: EnhancePayload,
     xmp_params: Optional[Dict[str, Any]] = None,
+    local_masks: Optional[List[LocalMaskPayload]] = None,
     max_edge: int = 1400,
     detect_faces: bool = False,
     use_cache: bool = True,
@@ -549,6 +599,11 @@ def _process_single_image(
             img = apply_quick_adjustments_only(img, preset_graded, blend_only_adj)
         else:
             img = apply_quick_adjustments_only(img, preset_graded, adj)
+
+        # Stage F: Non-Destructive Local Masks (Radial, Rectangle, Linear Gradient)
+        if local_masks:
+            mask_dicts = [m.model_dump() if hasattr(m, "model_dump") else dict(m) for m in local_masks]
+            img = apply_local_masks(img, mask_dicts)
 
     face_boxes = [
         {
@@ -796,22 +851,99 @@ async def api_thumb(path: str = Query(...), size: int = Query(240, ge=64, le=800
     return Response(content=data, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
 
 
+@app.get("/api/image/info")
+async def api_image_info(path: str = Query(...)):
+    """Return actual source dimensions & orientation without full RAW demosaic."""
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="Không tìm thấy ảnh.")
+    meta = await asyncio.to_thread(extract_image_metadata, path)
+    w, h = int(meta.width or 0), int(meta.height or 0)
+    return {
+        "width": w,
+        "height": h,
+        "is_raw": bool(meta.is_raw),
+        "orientation": int(meta.orientation or 1),
+        "megapixels": round((w * h) / 1_000_000.0, 2) if w > 0 and h > 0 else 0.0,
+    }
+
+
 @app.get("/api/image/original")
-async def api_original(path: str = Query(...), max_edge: int = Query(1400, ge=256, le=3200)):
+async def api_original(
+    path: str = Query(...),
+    max_edge: int = Query(1400, ge=0, le=16384),
+    quality_mode: Optional[str] = Query(default=None),
+):
+    """Serve resolution-aware preview or full native resolution image.
+
+    For high-resolution zoom (> 2400px or max_edge == 0), uses MAXIMUM quality RAW
+    decoding (full demosaic, half_size=False) so zoomed detail is never soft.
+    """
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="Không tìm thấy ảnh.")
 
     def _render():
+        eff_qmode = (
+            quality_mode
+            if quality_mode in ("fast", "balanced", "maximum")
+            else ("maximum" if (max_edge == 0 or max_edge > 2400) else "balanced")
+        )
+        prof = RawDecodeProfile.FULL_EXPORT if max_edge == 0 else RawDecodeProfile.PREVIEW
         img = load_image_rgb_float(
             path,
             max_edge=max_edge,
-            use_cache=True,
-            profile=RawDecodeProfile.PREVIEW,
+            use_cache=(max_edge > 0 and max_edge <= 6144),
+            profile=prof,
+            quality_mode=eff_qmode,
         )
-        return encode_rgb_float_to_jpeg(img, quality=90)
+        jpg_q = 94 if (max_edge == 0 or max_edge > 2400) else 90
+        return encode_rgb_float_to_jpeg(img, quality=jpg_q)
 
     data = await scheduler.run_raw_decode(_render)
-    return Response(content=data, media_type="image/jpeg")
+    return Response(content=data, media_type="image/jpeg", headers={"Cache-Control": "max-age=600"})
+
+
+@app.get("/api/image/tile")
+async def api_image_tile(
+    path: str = Query(...),
+    x: float = Query(0.0, ge=0.0, le=1.0),
+    y: float = Query(0.0, ge=0.0, le=1.0),
+    w: float = Query(1.0, gt=0.0, le=1.0),
+    h: float = Query(1.0, gt=0.0, le=1.0),
+    out_w: int = Query(1024, ge=64, le=4096),
+    out_h: int = Query(1024, ge=64, le=4096),
+):
+    """Viewport-aware high-resolution region tile endpoint for huge images (> GPU MAX_TEXTURE_SIZE)."""
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="Không tìm thấy ảnh.")
+
+    def _render_tile():
+        import cv2 as _cv2
+
+        full = load_image_rgb_float(
+            path,
+            max_edge=0,
+            use_cache=False,
+            profile=RawDecodeProfile.FULL_EXPORT,
+            quality_mode="maximum",
+        )
+        fh, fw = full.shape[:2]
+        x0 = max(0, min(fw - 1, int(round(x * fw))))
+        y0 = max(0, min(fh - 1, int(round(y * fh))))
+        x1 = max(x0 + 1, min(fw, int(round((x + w) * fw))))
+        y1 = max(y0 + 1, min(fh, int(round((y + h) * fh))))
+        crop = full[y0:y1, x0:x1]
+        ch, cw = crop.shape[:2]
+        if cw > out_w or ch > out_h:
+            scale = min(out_w / float(cw), out_h / float(ch))
+            crop = _cv2.resize(
+                crop,
+                (max(1, int(round(cw * scale))), max(1, int(round(ch * scale)))),
+                interpolation=_cv2.INTER_AREA,
+            )
+        return encode_rgb_float_to_jpeg(crop, quality=94)
+
+    data = await scheduler.run_raw_decode(_render_tile)
+    return Response(content=data, media_type="image/jpeg", headers={"Cache-Control": "max-age=300"})
 
 
 @app.post("/api/presets/scan")
@@ -863,6 +995,7 @@ async def api_render_preview(req: RenderPreviewRequest):
             image_path=req.image_path,
             preset_id=req.preset_id,
             xmp_params=req.xmp_params,
+            local_masks=req.masks,
             adjust_p=req.adjust,
             beauty_p=req.beauty,
             enhance_p=req.enhance,
@@ -870,6 +1003,7 @@ async def api_render_preview(req: RenderPreviewRequest):
             detect_faces=req.detect_faces,
             use_cache=True,
             skip_color=req.skip_color,
+            quality_mode="maximum" if (req.max_edge == 0 or req.max_edge > 2400) else "balanced",
         )
         jpg = encode_rgb_float_to_jpeg(img, quality=88)
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
@@ -1290,6 +1424,7 @@ async def _run_export_pipeline(
                         image_path=item.image_path,
                         preset_id=item.preset_id,
                         xmp_params=item.xmp_params,
+                        local_masks=item.masks,
                         adjust_p=item.adjust,
                         beauty_p=item.beauty,
                         enhance_p=item.enhance,

@@ -1,0 +1,47 @@
+[
+  {
+    "label": "real_jpeg_IMG_0638",
+    "source_dims": "2277x1518",
+    "megapixels": 3.46,
+    "fit_preview_dims": "1200x800",
+    "native_100_preview_dims": "2277x1518",
+    "zoom_200_preview_edge": 2277,
+    "exceeds_8192_gpu_tex": false,
+    "fit_load_ms": 96.2,
+    "hires_load_ms": 122.9,
+    "hires_cached_ms": 20.2,
+    "two_masks_fit_cpu_ms": 535.7,
+    "two_masks_hires_cpu_ms": 2055.3,
+    "rss_mb": 184.6
+  },
+  {
+    "label": "synthetic_24mp_6000x4000",
+    "source_dims": "6000x4000",
+    "megapixels": 24.0,
+    "fit_preview_dims": "1200x800",
+    "native_100_preview_dims": "6000x4000",
+    "zoom_200_preview_edge": 6000,
+    "exceeds_8192_gpu_tex": false,
+    "fit_load_ms": 487.9,
+    "hires_load_ms": 883.8,
+    "hires_cached_ms": 98.9,
+    "two_masks_fit_cpu_ms": 550.0,
+    "two_masks_hires_cpu_ms": 19385.9,
+    "rss_mb": 1014.4
+  },
+  {
+    "label": "synthetic_45mp_8192x5464",
+    "source_dims": "8192x5464",
+    "megapixels": 44.76,
+    "fit_preview_dims": "1200x800",
+    "native_100_preview_dims": "8192x5464",
+    "zoom_200_preview_edge": 8192,
+    "exceeds_8192_gpu_tex": false,
+    "fit_load_ms": 1397.2,
+    "hires_load_ms": 2037.7,
+    "hires_cached_ms": 1680.9,
+    "two_masks_fit_cpu_ms": 546.5,
+    "two_masks_hires_cpu_ms": 22641.1,
+    "rss_mb": 1427.6
+  }
+]

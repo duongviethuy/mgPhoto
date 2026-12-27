@@ -104,8 +104,30 @@ export const api = {
   thumbUrl: (path: string, size = 220) =>
     `${BACKEND_URL}/api/image/thumb?path=${encodeURIComponent(path)}&size=${size}`,
 
-  originalUrl: (path: string, maxEdge = 1600) =>
-    `${BACKEND_URL}/api/image/original?path=${encodeURIComponent(path)}&max_edge=${maxEdge}`,
+  imageInfo: (path: string) =>
+    request<{
+      width: number;
+      height: number;
+      is_raw: boolean;
+      orientation: number;
+      megapixels: number;
+    }>(`/api/image/info?path=${encodeURIComponent(path)}`),
+
+  originalUrl: (path: string, maxEdge = 1600, qualityMode?: 'balanced' | 'maximum') =>
+    `${BACKEND_URL}/api/image/original?path=${encodeURIComponent(path)}&max_edge=${maxEdge}${
+      qualityMode ? `&quality_mode=${encodeURIComponent(qualityMode)}` : ''
+    }`,
+
+  tileUrl: (
+    path: string,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    outW: number,
+    outH: number
+  ) =>
+    `${BACKEND_URL}/api/image/tile?path=${encodeURIComponent(path)}&x=${x}&y=${y}&w=${w}&h=${h}&out_w=${outW}&out_h=${outH}`,
 
   presetPreviewUrl: (imagePath: string, presetId: string, size = 160) =>
     `${BACKEND_URL}/api/presets/preview?image_path=${encodeURIComponent(
@@ -136,6 +158,7 @@ export const api = {
         adjust: edit.adjust,
         beauty: edit.beauty,
         enhance: edit.enhance,
+        masks: edit.masks || [],
         max_edge,
         detect_faces,
         skip_color,
@@ -297,6 +320,7 @@ export const api = {
       adjust: PhotoEditState['adjust'];
       beauty: PhotoEditState['beauty'];
       enhance: PhotoEditState['enhance'];
+      masks?: PhotoEditState['masks'];
     }>;
     output_dir: string;
     format: 'jpg' | 'png' | 'tiff';

@@ -15,10 +15,17 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { api, pickFolderDialog } from '../api/client';
+import {
+  computeFillScale,
+  computeFitScale,
+  computeRequiredPreviewEdge,
+  previewImageCache,
+  ZoomMode,
+} from '../engine/resolutionLoader';
 import { WebGLColorEngine } from '../engine/webglColorEngine';
 import { useAppStore } from '../store/useAppStore';
 import { readSynchronousPreferences } from '../store/preferences';
-import { createDefaultEdit, FaceBox } from '../types';
+import { createDefaultEdit, FaceBox, LocalMask, MaskGeometry } from '../types';
 
 const EMPTY_EDIT = createDefaultEdit();
 
@@ -33,6 +40,9 @@ export const ImageViewport: React.FC = () => {
   const showFaceBoxes = useAppStore((s) => s.showFaceBoxes);
   const manualFaceMode = useAppStore((s) => s.manualFaceMode);
   const cropMode = useAppStore((s) => s.cropMode);
+  const activeMaskTool = useAppStore((s) => s.activeMaskTool);
+  const selectedMaskId = useAppStore((s) => s.selectedMaskId);
+  const showMaskOverlay = useAppStore((s) => s.showMaskOverlay);
   const detectedFaces = useAppStore((s) => s.detectedFaces);
   const renderElapsedMs = useAppStore((s) => s.renderElapsedMs);
   const customLUTs = useAppStore((s) => s.customLUTs);
@@ -46,6 +56,11 @@ export const ImageViewport: React.FC = () => {
   const setCompareMode = useAppStore((s) => s.setCompareMode);
   const setCropMode = useAppStore((s) => s.setCropMode);
   const setManualFaceMode = useAppStore((s) => s.setManualFaceMode);
+  const setActiveMaskTool = useAppStore((s) => s.setActiveMaskTool);
+  const setSelectedMaskId = useAppStore((s) => s.setSelectedMaskId);
+  const pushActiveUndoSnapshot = useAppStore((s) => s.pushActiveUndoSnapshot);
+  const addLocalMask = useAppStore((s) => s.addLocalMask);
+  const updateLocalMaskGeometry = useAppStore((s) => s.updateLocalMaskGeometry);
   const addManualFace = useAppStore((s) => s.addManualFace);
   const toggleFaceSelected = useAppStore((s) => s.toggleFaceSelected);
   const selectOnlyFace = useAppStore((s) => s.selectOnlyFace);
@@ -61,22 +76,55 @@ export const ImageViewport: React.FC = () => {
 
   const activePhoto = photos.find((p) => p.id === activePhotoId) || null;
 
-  const [baseImgUrl, setBaseImgUrl] = useState<string | null>(null);
   const [imageLoading, setImageLoading] = useState(false);
+  const [upgradingHiRes, setUpgradingHiRes] = useState(false);
   const [textureVersion, setTextureVersion] = useState(0);
   const [aiBusy, setAiBusy] = useState(false);
   const [gpuMs, setGpuMs] = useState(0);
-  const [zoom, setZoom] = useState(1);
+
+  // Resolution-aware zoom state: `scale` is TRUE native pixel scale (1.0 = 100% 1:1 source pixels)
+  const [srcDims, setSrcDims] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+  const [viewportDims, setViewportDims] = useState<{ width: number; height: number }>({ width: 960, height: 640 });
+  const [zoomMode, setZoomMode] = useState<ZoomMode>('fit');
+  const [scale, setScale] = useState(1);
+  const [loadedEdge, setLoadedEdge] = useState(1400);
+  const [uploadedDims, setUploadedDims] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState(false);
   const [holdOriginal, setHoldOriginal] = useState(false);
   const [splitPct, setSplitPct] = useState(50);
   const [draftFace, setDraftFace] = useState<FaceBox | null>(null);
+  const [draftMask, setDraftMask] = useState<{ type: LocalMask['type']; geometry: MaskGeometry } | null>(null);
   const [cropGuide, setCropGuide] = useState<'thirds' | 'diagonal' | 'none'>('thirds');
-  const zoomRef = useRef(1);
+
+  const fitScale = useMemo(() => {
+    const padW = Math.max(120, viewportDims.width - 40);
+    const padH = Math.max(120, viewportDims.height - 64);
+    const w = srcDims.width || uploadedDims.width || 1400;
+    const h = srcDims.height || uploadedDims.height || 933;
+    return computeFitScale(w, h, padW, padH);
+  }, [srcDims, uploadedDims, viewportDims]);
+
+  const fillScale = useMemo(() => {
+    const padW = Math.max(120, viewportDims.width - 40);
+    const padH = Math.max(120, viewportDims.height - 64);
+    const w = srcDims.width || uploadedDims.width || 1400;
+    const h = srcDims.height || uploadedDims.height || 933;
+    return computeFillScale(w, h, padW, padH);
+  }, [srcDims, uploadedDims, viewportDims]);
+
+  const effectiveScale = zoomMode === 'fit' ? fitScale : zoomMode === 'fill' ? fillScale : scale;
+  const effectiveScaleRef = useRef(1);
   const panRef = useRef({ x: 0, y: 0 });
-  zoomRef.current = zoom;
+  effectiveScaleRef.current = effectiveScale;
   panRef.current = pan;
+
+  const maskDragRef = useRef<{
+    kind: 'create' | 'move' | 'resize-e' | 'resize-w' | 'resize-n' | 'resize-s' | 'rotate' | 'linear-start' | 'linear-end';
+    maskId?: string;
+    startPt: { x: number; y: number };
+    origGeom: MaskGeometry;
+  } | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pixiHostRef = useRef<HTMLDivElement>(null);
@@ -157,19 +205,53 @@ export const ImageViewport: React.FC = () => {
     glEngineRef.current.upload3DLUT(lut ? lut.rgbaData : null, lut ? lut.size : 0);
   }, [activeLutId, customLUTs, textureVersion]);
 
+  // Track viewport size for accurate Fit / Fill / Native 100% scale math
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const update = () => {
+      setViewportDims({ width: el.clientWidth || 960, height: el.clientHeight || 640 });
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [activePhoto?.id]);
+
+  // Fetch actual source image dimensions without full RAW demosaic
+  useEffect(() => {
+    if (!activePhoto) {
+      setSrcDims({ width: 0, height: 0 });
+      return;
+    }
+    let alive = true;
+    api
+      .imageInfo(activePhoto.path)
+      .then((info) => {
+        if (alive && info.width > 0 && info.height > 0) {
+          setSrcDims({ width: info.width, height: info.height });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [activePhoto?.path]);
+
   // Reset zoom/pan on photo switch when autoFitOnPhotoChange is enabled
   useEffect(() => {
     if (readSynchronousPreferences().autoFitOnPhotoChange) {
-      setZoom(1);
+      setZoomMode('fit');
+      setScale(1);
       setPan({ x: 0, y: 0 });
     }
   }, [activePhotoId]);
 
   useEffect(() => {
-    if (zoom <= 1) setPan({ x: 0, y: 0 });
-  }, [zoom]);
+    if (zoomMode === 'fit') setPan({ x: 0, y: 0 });
+  }, [zoomMode]);
 
-  // Viewport Keyboard Shortcuts: Space (hold original), \ or B (compare), C (crop), 0 (fit)
+  // Viewport Keyboard Shortcuts: Space (hold original), \ or B (compare), C (crop), 0 (fit), 1 (100%), 2 (200%)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -196,8 +278,20 @@ export const ImageViewport: React.FC = () => {
         }
         if (e.key === '0') {
           e.preventDefault();
-          setZoom(1);
+          setZoomMode('fit');
           setPan({ x: 0, y: 0 });
+          return;
+        }
+        if (e.key === '1') {
+          e.preventDefault();
+          setZoomMode('custom');
+          setScale(1.0);
+          return;
+        }
+        if (e.key === '2') {
+          e.preventDefault();
+          setZoomMode('custom');
+          setScale(2.0);
           return;
         }
       }
@@ -220,27 +314,24 @@ export const ImageViewport: React.FC = () => {
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
-      const prevZoom = zoomRef.current;
-      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-      const nextZoom = Math.max(0.5, Math.min(5, +(prevZoom * factor).toFixed(3)));
-      if (nextZoom <= 1) {
-        setZoom(nextZoom);
-        setPan({ x: 0, y: 0 });
-        return;
-      }
+      const prevScale = effectiveScaleRef.current;
+      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+      const minScale = Math.min(0.1, fitScale * 0.5);
+      const nextScale = Math.max(minScale, Math.min(4.0, +(prevScale * factor).toFixed(4)));
       const rect = el.getBoundingClientRect();
       const cx = e.clientX - (rect.left + rect.width / 2);
       const cy = e.clientY - (rect.top + rect.height / 2);
-      const ratio = nextZoom / prevZoom;
+      const ratio = nextScale / Math.max(prevScale, 1e-4);
       const curPan = panRef.current;
       const nextPanX = cx - (cx - curPan.x) * ratio;
       const nextPanY = cy - (cy - curPan.y) * ratio;
-      setZoom(nextZoom);
-      setPan({ x: nextPanX, y: nextPanY });
+      setZoomMode('custom');
+      setScale(nextScale);
+      setPan(nextScale <= fitScale * 1.01 ? { x: 0, y: 0 } : { x: nextPanX, y: nextPanY });
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [activePhoto?.id]);
+  }, [activePhoto?.id, fitScale]);
 
   // Signature for ONLY geometry & AI parameters (changing ANY of the 50+ XMP color sliders does NOT change this!)
   const aiGeomKey = useMemo(() => {
@@ -295,76 +386,124 @@ export const ImageViewport: React.FC = () => {
     );
   }, [activeEdit.adjust, activeEdit.beauty, activeEdit.enhance, showFaceBoxes, manualFaceMode]);
 
-  // Stage 1: Fetch base proxy (RAW decode / AI base) ONLY when photo, crop, or AI changes!
-  useEffect(() => {
-    if (!activePhoto) {
-      setBaseImgUrl(null);
-      return;
-    }
+  // Dynamic required preview edge from zoom, viewport, source dimensions, DPR, and GPU MAX_TEXTURE_SIZE
+  const resolutionPlan = useMemo(() => {
+    const maxTex = glEngineRef.current?.getMaxTextureSize() || 4096;
+    return computeRequiredPreviewEdge({
+      srcWidth: srcDims.width || uploadedDims.width,
+      srcHeight: srcDims.height || uploadedDims.height,
+      scale: effectiveScale,
+      viewportWidth: viewportDims.width,
+      viewportHeight: viewportDims.height,
+      dpr: typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+      maxTextureSize: maxTex,
+    });
+  }, [srcDims, uploadedDims, effectiveScale, viewportDims, textureVersion]);
 
-    if (!needsBackendBase) {
-      setBaseImgUrl(api.originalUrl(activePhoto.path, 1400));
+  // Stage 1: Resolution-aware progressive image loading with debouncing, AbortController & LRU cache
+  useEffect(() => {
+    if (!activePhoto) return;
+    const reqEdge = resolutionPlan.targetEdge;
+    const qMode: 'balanced' | 'maximum' = resolutionPlan.needsFullRawDetail ? 'maximum' : 'balanced';
+    const cacheKey = `${activePhoto.path}|${activePhoto.mtime}|${reqEdge}|${needsBackendBase ? aiGeomKey : 'direct'}`;
+
+    const applyLoadedImage = (img: HTMLImageElement, edge: number) => {
+      if (!glEngineRef.current) return;
+      glEngineRef.current.uploadImage(img);
+      const dims = glEngineRef.current.getUploadedDimensions();
+      setUploadedDims(dims);
+      setLoadedEdge(edge);
+      setTextureVersion((v) => v + 1);
+      setImageLoading(false);
+      setUpgradingHiRes(false);
+    };
+
+    // Instant LRU cache hit -> zero network/decode latency
+    const cached = previewImageCache.get(cacheKey);
+    if (cached) {
+      applyLoadedImage(cached, reqEdge);
       return;
     }
 
     const controller = new AbortController();
+    const isUpgrade = textureVersion > 0 && reqEdge > loadedEdge;
+    const debounceMs = isUpgrade ? 140 : needsBackendBase ? 60 : 0;
+
     const timer = setTimeout(async () => {
-      setAiBusy(true);
+      if (isUpgrade) setUpgradingHiRes(true);
+      else setImageLoading(true);
+
       try {
-        // skip_color = true -> Python runs ONLY DirectML AI / crop; WebGL2 grades color at 120 FPS!
-        const res = await api.renderPreview(
-          activePhoto.path,
-          activeEdit,
-          showFaceBoxes || manualFaceMode || activeEdit.beauty.enabled,
-          1400,
-          true,
-          controller.signal
-        );
-        if (!controller.signal.aborted) {
-          setBaseImgUrl(res.image_base64);
+        if (!needsBackendBase) {
+          const url = api.originalUrl(activePhoto.path, reqEdge, qMode);
+          const resp = await fetch(url, { signal: controller.signal });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const blob = await resp.blob();
+          if (controller.signal.aborted) return;
+          const objUrl = URL.createObjectURL(blob);
+          const img = new Image();
+          img.onload = () => {
+            if (controller.signal.aborted) {
+              URL.revokeObjectURL(objUrl);
+              return;
+            }
+            previewImageCache.put(cacheKey, img);
+            applyLoadedImage(img, reqEdge);
+          };
+          img.onerror = () => {
+            URL.revokeObjectURL(objUrl);
+            if (!controller.signal.aborted) {
+              setImageLoading(false);
+              setUpgradingHiRes(false);
+            }
+          };
+          img.src = objUrl;
+        } else {
+          setAiBusy(true);
+          const res = await api.renderPreview(
+            activePhoto.path,
+            activeEdit,
+            showFaceBoxes || manualFaceMode || activeEdit.beauty.enabled,
+            reqEdge,
+            true,
+            controller.signal
+          );
+          if (controller.signal.aborted) return;
           setDetectedFaces(res.faces, res.elapsed_ms);
+          const img = new Image();
+          img.onload = () => {
+            if (controller.signal.aborted) return;
+            previewImageCache.put(cacheKey, img);
+            applyLoadedImage(img, reqEdge);
+            setAiBusy(false);
+          };
+          img.onerror = () => {
+            if (!controller.signal.aborted) {
+              setAiBusy(false);
+              setImageLoading(false);
+              setUpgradingHiRes(false);
+            }
+          };
+          img.src = res.image_base64;
         }
       } catch (err: any) {
         if (err?.name !== 'AbortError') {
-          console.error('AI base render error:', err);
-        }
-      } finally {
-        if (!controller.signal.aborted) {
+          console.error('Progressive preview load error:', err);
           setAiBusy(false);
+          setImageLoading(false);
+          setUpgradingHiRes(false);
         }
       }
-    }, 60);
+    }, debounceMs);
 
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [aiGeomKey, needsBackendBase]);
+  }, [activePhoto?.path, activePhoto?.mtime, aiGeomKey, needsBackendBase, resolutionPlan.targetEdge]);
 
-  // Upload base image into WebGL2 GPU texture whenever baseImgUrl updates
-  useEffect(() => {
-    if (!baseImgUrl) return;
-    let cancelled = false;
-    setImageLoading(true);
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      if (cancelled || !glEngineRef.current) return;
-      glEngineRef.current.uploadImage(img);
-      setTextureVersion((v) => v + 1);
-      setImageLoading(false);
-    };
-    img.onerror = () => {
-      if (!cancelled) setImageLoading(false);
-    };
-    img.src = baseImgUrl;
-    return () => {
-      cancelled = true;
-    };
-  }, [baseImgUrl]);
-
-  // Stage 2: 120 FPS Instant WebGL2 GPU Color + 3D LUT Render + Web Worker Live Histogram
+  // Stage 2: 120 FPS Instant WebGL2 GPU Color + 3D LUT + Local Masks Render + Web Worker Live Histogram
   useEffect(() => {
     if (!glEngineRef.current || textureVersion === 0) return;
     const raf = requestAnimationFrame(() => {
@@ -372,10 +511,12 @@ export const ImageViewport: React.FC = () => {
       const isHoverPreview = !!(previewPreset?.params && !holdOriginal);
       const effectiveXmp = isHoverPreview ? previewPreset!.params! : activeEdit.xmp;
       const effectiveAmount = holdOriginal ? 0 : isHoverPreview ? 100 : activeEdit.adjust.preset_amount;
+      const effectiveMasks = holdOriginal ? [] : activeEdit.masks || [];
       const ms = glEngineRef.current.render(
         effectiveXmp,
         effectiveAmount,
-        activeLutId ? lutStrength : 0
+        activeLutId ? lutStrength : 0,
+        effectiveMasks
       );
       setGpuMs(ms);
 
@@ -397,6 +538,7 @@ export const ImageViewport: React.FC = () => {
   }, [
     activeEdit.xmp,
     activeEdit.adjust.preset_amount,
+    activeEdit.masks,
     previewPreset,
     activeLutId,
     lutStrength,
@@ -483,9 +625,63 @@ export const ImageViewport: React.FC = () => {
     return { x, y };
   };
 
-  const handleStageMouseDown = (e: React.MouseEvent) => {
+  const selectedMask = useMemo(
+    () => (activeEdit.masks || []).find((m) => m.id === selectedMaskId) || null,
+    [activeEdit.masks, selectedMaskId]
+  );
+
+  const startMaskHandleDrag = (
+    e: React.PointerEvent,
+    kind: NonNullable<typeof maskDragRef.current>['kind'],
+    mask: LocalMask
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    setSelectedMaskId(mask.id);
+    pushActiveUndoSnapshot();
+    const pt = clientToNormalizedStage(e.clientX, e.clientY);
+    maskDragRef.current = {
+      kind,
+      maskId: mask.id,
+      startPt: pt,
+      origGeom: { ...mask.geometry },
+    };
+  };
+
+  const handleStagePointerDown = (e: React.PointerEvent) => {
     if (draggingSplitRef.current || e.button !== 0) return;
 
+    // 1. Mask drawing mode (Pointer Capture ensures drag never drops outside canvas)
+    if (activeMaskTool && stageRef.current) {
+      const rect = stageRef.current.getBoundingClientRect();
+      if (
+        e.clientX >= rect.left &&
+        e.clientX <= rect.right &&
+        e.clientY >= rect.top &&
+        e.clientY <= rect.bottom
+      ) {
+        e.preventDefault();
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        const pt = clientToNormalizedStage(e.clientX, e.clientY);
+        const initGeom: MaskGeometry = {
+          cx: pt.x,
+          cy: pt.y,
+          rx: 0.01,
+          ry: 0.01,
+          rotation: 0,
+          x1: pt.x,
+          y1: pt.y,
+          x2: pt.x,
+          y2: pt.y,
+        };
+        maskDragRef.current = { kind: 'create', startPt: pt, origGeom: initGeom };
+        setDraftMask({ type: activeMaskTool, geometry: initGeom });
+        return;
+      }
+    }
+
+    // 2. Manual face box drawing
     if (manualFaceMode && stageRef.current) {
       const rect = stageRef.current.getBoundingClientRect();
       if (
@@ -495,6 +691,7 @@ export const ImageViewport: React.FC = () => {
         e.clientY <= rect.bottom
       ) {
         e.preventDefault();
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
         const pt = clientToNormalizedStage(e.clientX, e.clientY);
         drawingFaceStartRef.current = pt;
         setDraftFace({ x: pt.x, y: pt.y, w: 0, h: 0, is_manual: true });
@@ -502,8 +699,10 @@ export const ImageViewport: React.FC = () => {
       }
     }
 
-    if (zoom > 1) {
+    // 3. Pan when zoomed beyond Fit
+    if (effectiveScale > fitScale * 1.01) {
       e.preventDefault();
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       setIsPanning(true);
       panStartRef.current = {
         mouseX: e.clientX,
@@ -514,11 +713,71 @@ export const ImageViewport: React.FC = () => {
     }
   };
 
-  const handleStageMouseMove = (e: React.MouseEvent) => {
+  const handleStagePointerMove = (e: React.PointerEvent) => {
     if (draggingSplitRef.current) {
       handleSplitMove(e.clientX);
       return;
     }
+
+    if (maskDragRef.current) {
+      const drag = maskDragRef.current;
+      const cur = clientToNormalizedStage(e.clientX, e.clientY);
+      const dx = cur.x - drag.startPt.x;
+      const dy = cur.y - drag.startPt.y;
+      const og = drag.origGeom;
+
+      if (drag.kind === 'create' && activeMaskTool) {
+        if (activeMaskTool === 'linear') {
+          setDraftMask({
+            type: 'linear',
+            geometry: { ...og, x1: drag.startPt.x, y1: drag.startPt.y, x2: cur.x, y2: cur.y },
+          });
+        } else {
+          const cx = (drag.startPt.x + cur.x) * 0.5;
+          const cy = (drag.startPt.y + cur.y) * 0.5;
+          const rx = Math.max(0.015, Math.abs(cur.x - drag.startPt.x) * 0.5);
+          const ry = Math.max(0.015, Math.abs(cur.y - drag.startPt.y) * 0.5);
+          setDraftMask({
+            type: activeMaskTool,
+            geometry: { ...og, cx, cy, rx, ry },
+          });
+        }
+        return;
+      }
+
+      if (drag.maskId) {
+        if (drag.kind === 'move') {
+          updateLocalMaskGeometry(drag.maskId, {
+            cx: Math.max(0, Math.min(1, og.cx + dx)),
+            cy: Math.max(0, Math.min(1, og.cy + dy)),
+            x1: Math.max(0, Math.min(1, og.x1 + dx)),
+            y1: Math.max(0, Math.min(1, og.y1 + dy)),
+            x2: Math.max(0, Math.min(1, og.x2 + dx)),
+            y2: Math.max(0, Math.min(1, og.y2 + dy)),
+          });
+        } else if (drag.kind === 'resize-e' || drag.kind === 'resize-w') {
+          const sign = drag.kind === 'resize-e' ? 1 : -1;
+          updateLocalMaskGeometry(drag.maskId, {
+            rx: Math.max(0.02, Math.min(0.95, og.rx + dx * sign)),
+          });
+        } else if (drag.kind === 'resize-n' || drag.kind === 'resize-s') {
+          const sign = drag.kind === 'resize-s' ? 1 : -1;
+          updateLocalMaskGeometry(drag.maskId, {
+            ry: Math.max(0.02, Math.min(0.95, og.ry + dy * sign)),
+          });
+        } else if (drag.kind === 'rotate') {
+          const ang = (Math.atan2(cur.y - og.cy, cur.x - og.cx) * 180) / Math.PI + 90;
+          const normAng = ((ang + 180) % 360) - 180;
+          updateLocalMaskGeometry(drag.maskId, { rotation: Math.round(normAng) });
+        } else if (drag.kind === 'linear-start') {
+          updateLocalMaskGeometry(drag.maskId, { x1: cur.x, y1: cur.y });
+        } else if (drag.kind === 'linear-end') {
+          updateLocalMaskGeometry(drag.maskId, { x2: cur.x, y2: cur.y });
+        }
+      }
+      return;
+    }
+
     if (drawingFaceStartRef.current) {
       const cur = clientToNormalizedStage(e.clientX, e.clientY);
       const st = drawingFaceStartRef.current;
@@ -531,6 +790,7 @@ export const ImageViewport: React.FC = () => {
       });
       return;
     }
+
     if (isPanning) {
       const dx = e.clientX - panStartRef.current.mouseX;
       const dy = e.clientY - panStartRef.current.mouseY;
@@ -541,7 +801,26 @@ export const ImageViewport: React.FC = () => {
     }
   };
 
-  const handleStageMouseUp = () => {
+  const handleStagePointerUp = (e: React.PointerEvent) => {
+    if ((e.currentTarget as HTMLElement).hasPointerCapture?.(e.pointerId)) {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    }
+
+    if (maskDragRef.current) {
+      if (maskDragRef.current.kind === 'create' && draftMask) {
+        const g = draftMask.geometry;
+        const valid =
+          draftMask.type === 'linear'
+            ? Math.hypot(g.x2 - g.x1, g.y2 - g.y1) >= 0.03
+            : g.rx >= 0.02 && g.ry >= 0.02;
+        if (valid) {
+          addLocalMask(draftMask.type, g);
+        }
+      }
+      maskDragRef.current = null;
+      setDraftMask(null);
+    }
+
     if (drawingFaceStartRef.current && draftFace) {
       if (draftFace.w >= 0.02 && draftFace.h >= 0.02) {
         addManualFace(draftFace);
@@ -554,11 +833,13 @@ export const ImageViewport: React.FC = () => {
   };
 
   const handleDoubleClick = () => {
-    if (zoom > 1.05) {
-      setZoom(1);
+    if (activeMaskTool || manualFaceMode) return;
+    if (zoomMode !== 'fit') {
+      setZoomMode('fit');
       setPan({ x: 0, y: 0 });
     } else {
-      setZoom(2.2);
+      setZoomMode('custom');
+      setScale(1.0); // Native 100% 1:1 pixels!
     }
   };
 
@@ -608,23 +889,46 @@ export const ImageViewport: React.FC = () => {
     );
   }
 
+  const baseW = srcDims.width || uploadedDims.width || 1400;
+  const baseH = srcDims.height || uploadedDims.height || 933;
+  const stageDisplayW = Math.max(64, Math.round(baseW * effectiveScale));
+  const stageDisplayH = Math.max(64, Math.round(baseH * effectiveScale));
+
   return (
     <div
       ref={viewportRef}
       className={`mg-photo-viewer flex-1 flex flex-col bg-[#12161D] relative overflow-hidden ${
-        manualFaceMode
+        activeMaskTool || manualFaceMode
           ? 'cursor-crosshair'
-          : zoom > 1
+          : effectiveScale > fitScale * 1.01
           ? isPanning
             ? 'cursor-grabbing'
             : 'cursor-grab'
           : 'cursor-default'
       }`}
-      onMouseDown={handleStageMouseDown}
-      onMouseMove={handleStageMouseMove}
-      onMouseUp={handleStageMouseUp}
-      onMouseLeave={handleStageMouseUp}
+      onPointerDown={handleStagePointerDown}
+      onPointerMove={handleStagePointerMove}
+      onPointerUp={handleStagePointerUp}
+      onPointerCancel={handleStagePointerUp}
     >
+      {/* Mask Drawing Mode Banner */}
+      {activeMaskTool && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-[#11222B]/95 border border-[#06B6D4]/45 backdrop-blur text-white shadow-lg rounded-xl px-3.5 py-2 flex items-center gap-3 text-xs"
+        >
+          <span>
+            <b>Vẽ mặt nạ ({activeMaskTool === 'radial' ? 'Tròn / Elip' : activeMaskTool === 'rectangle' ? 'Chữ nhật' : 'Chuyển sắc tuyến tính'}):</b>{' '}
+            Kéo chuột trực tiếp trên ảnh để tạo vùng chỉnh sửa cục bộ
+          </span>
+          <button
+            onClick={() => setActiveMaskTool(null)}
+            className="px-2.5 py-1 rounded-lg bg-[#06B6D4] hover:bg-[#0891B2] text-[#04232B] font-bold shrink-0"
+          >
+            Hủy
+          </button>
+        </div>
+      )}
       {/* Manual Face Drawing Banner */}
       {manualFaceMode && (
         <div
@@ -731,32 +1035,34 @@ export const ImageViewport: React.FC = () => {
         </div>
       )}
 
-      {/* Subtle Photo Loading Feedback */}
-      {imageLoading && !aiBusy && (
+      {/* Subtle Photo Loading / Hi-Res Upgrade Feedback */}
+      {(imageLoading || upgradingHiRes) && !aiBusy && (
         <div className="absolute top-3 right-3 z-30 px-2.5 py-1 rounded-lg bg-[#161B22]/90 border border-[#262E3D] text-[#D1D5DB] text-[11px] font-medium flex items-center gap-1.5 pointer-events-none shadow-md">
-          <Loader2 className="w-3 h-3 animate-spin text-[#60A5FA]" />
-          Đang tải ảnh...
+          <Loader2 className="w-3 h-3 animate-spin text-[#06B6D4]" />
+          {upgradingHiRes ? 'Đang nạp chi tiết độ phân giải cao...' : 'Đang tải ảnh...'}
         </div>
       )}
 
-      {/* Main WebGL2 120FPS Image Stage */}
+      {/* Main WebGL2 120FPS Image Stage (true native-pixel scale) */}
       <div
         className="flex-1 flex items-center justify-center p-5 overflow-hidden"
         onDoubleClick={handleDoubleClick}
       >
         <div
           ref={stageRef}
-          className={`relative max-w-full max-h-full flex items-center justify-center shadow-2xl rounded-md overflow-hidden bg-[#0B0F19] ring-1 ring-white/10 ${
-            isPanning ? '' : 'transition-transform duration-100'
+          className={`relative flex items-center justify-center shadow-2xl rounded-md overflow-hidden bg-[#0B0F19] ring-1 ring-white/10 shrink-0 ${
+            isPanning ? '' : 'transition-transform duration-75'
           }`}
           style={{
-            transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+            width: `${stageDisplayW}px`,
+            height: `${stageDisplayH}px`,
+            transform: `translate3d(${pan.x}px, ${pan.y}px, 0)`,
           }}
         >
           {/* Real-time 120 FPS WebGL2 GPU Canvas */}
           <canvas
             ref={canvasRef}
-            className="max-w-full max-h-[calc(100vh-220px)] w-auto h-auto object-contain block select-none"
+            className="w-full h-full block select-none"
           />
 
           {/* PixiJS v8 GPU Overlay Host (Crop Rule-of-Thirds Vector Grid) */}
@@ -792,7 +1098,7 @@ export const ImageViewport: React.FC = () => {
             </svg>
           )}
 
-          {/* Before/After Comparison Overlay */}
+          {/* Before/After Comparison Overlay (uses SAME resolution tier as edited canvas!) */}
           {compareMode && !holdOriginal && (
             <>
               <div
@@ -800,7 +1106,11 @@ export const ImageViewport: React.FC = () => {
                 style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
               >
                 <img
-                  src={api.originalUrl(activePhoto.path, 1400)}
+                  src={api.originalUrl(
+                    activePhoto.path,
+                    loadedEdge,
+                    loadedEdge > 2400 ? 'maximum' : 'balanced'
+                  )}
                   alt="Ảnh gốc"
                   draggable={false}
                   className="w-full h-full object-contain block"
@@ -813,7 +1123,7 @@ export const ImageViewport: React.FC = () => {
                 Sau chỉnh sửa
               </span>
               <div
-                onMouseDown={(e) => {
+                onPointerDown={(e) => {
                   e.stopPropagation();
                   draggingSplitRef.current = true;
                 }}
@@ -826,6 +1136,189 @@ export const ImageViewport: React.FC = () => {
               </div>
             </>
           )}
+
+          {/* Interactive Local Mask Overlay & Handles (never baked into exported photo) */}
+          {showMaskOverlay && !holdOriginal && (draftMask || (selectedMask && selectedMask.show_overlay)) && (() => {
+            const activeObj = draftMask
+              ? { id: 'draft', type: draftMask.type, geometry: draftMask.geometry, feather: 50, isDraft: true }
+              : {
+                  id: selectedMask!.id,
+                  type: selectedMask!.type,
+                  geometry: selectedMask!.geometry,
+                  feather: selectedMask!.feather,
+                  isDraft: false,
+                };
+            const g = activeObj.geometry;
+            const fFrac = Math.max(0.05, 1 - (activeObj.feather / 100) * 0.85);
+            return (
+              <svg
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                className="absolute inset-0 w-full h-full pointer-events-none z-20"
+              >
+                {activeObj.type === 'linear' ? (
+                  <>
+                    <line
+                      x1={g.x1 * 100}
+                      y1={g.y1 * 100}
+                      x2={g.x2 * 100}
+                      y2={g.y2 * 100}
+                      stroke="#06B6D4"
+                      strokeWidth="0.45"
+                      strokeDasharray="1.6 1"
+                    />
+                    <circle
+                      cx={g.x1 * 100}
+                      cy={g.y1 * 100}
+                      r="1.3"
+                      fill="#06B6D4"
+                      stroke="#FFFFFF"
+                      strokeWidth="0.35"
+                      className={activeObj.isDraft ? '' : 'pointer-events-auto cursor-move'}
+                      onPointerDown={(e) => !activeObj.isDraft && selectedMask && startMaskHandleDrag(e, 'linear-start', selectedMask)}
+                    />
+                    <circle
+                      cx={g.x2 * 100}
+                      cy={g.y2 * 100}
+                      r="1.3"
+                      fill="#3B82F6"
+                      stroke="#FFFFFF"
+                      strokeWidth="0.35"
+                      className={activeObj.isDraft ? '' : 'pointer-events-auto cursor-move'}
+                      onPointerDown={(e) => !activeObj.isDraft && selectedMask && startMaskHandleDrag(e, 'linear-end', selectedMask)}
+                    />
+                  </>
+                ) : (
+                  <g transform={`rotate(${g.rotation || 0} ${g.cx * 100} ${g.cy * 100})`}>
+                    {activeObj.type === 'radial' ? (
+                      <>
+                        <ellipse
+                          cx={g.cx * 100}
+                          cy={g.cy * 100}
+                          rx={g.rx * 100}
+                          ry={g.ry * 100}
+                          fill="rgba(6, 182, 212, 0.16)"
+                          stroke="#3B82F6"
+                          strokeWidth="0.4"
+                          className={activeObj.isDraft ? '' : 'pointer-events-auto cursor-move'}
+                          onPointerDown={(e) => !activeObj.isDraft && selectedMask && startMaskHandleDrag(e, 'move', selectedMask)}
+                        />
+                        <ellipse
+                          cx={g.cx * 100}
+                          cy={g.cy * 100}
+                          rx={g.rx * 100 * fFrac}
+                          ry={g.ry * 100 * fFrac}
+                          fill="none"
+                          stroke="#06B6D4"
+                          strokeWidth="0.3"
+                          strokeDasharray="1.4 1.2"
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <rect
+                          x={(g.cx - g.rx) * 100}
+                          y={(g.cy - g.ry) * 100}
+                          width={g.rx * 200}
+                          height={g.ry * 200}
+                          fill="rgba(6, 182, 212, 0.16)"
+                          stroke="#3B82F6"
+                          strokeWidth="0.4"
+                          className={activeObj.isDraft ? '' : 'pointer-events-auto cursor-move'}
+                          onPointerDown={(e) => !activeObj.isDraft && selectedMask && startMaskHandleDrag(e, 'move', selectedMask)}
+                        />
+                        <rect
+                          x={(g.cx - g.rx * fFrac) * 100}
+                          y={(g.cy - g.ry * fFrac) * 100}
+                          width={g.rx * 200 * fFrac}
+                          height={g.ry * 200 * fFrac}
+                          fill="none"
+                          stroke="#06B6D4"
+                          strokeWidth="0.3"
+                          strokeDasharray="1.4 1.2"
+                        />
+                      </>
+                    )}
+
+                    {/* Center, Resize (E/W/N/S) & Rotate Handles */}
+                    {!activeObj.isDraft && selectedMask && (
+                      <>
+                        <circle
+                          cx={g.cx * 100}
+                          cy={g.cy * 100}
+                          r="1.2"
+                          fill="#3B82F6"
+                          stroke="#FFFFFF"
+                          strokeWidth="0.35"
+                          className="pointer-events-auto cursor-move"
+                          onPointerDown={(e) => startMaskHandleDrag(e, 'move', selectedMask)}
+                        />
+                        <circle
+                          cx={(g.cx + g.rx) * 100}
+                          cy={g.cy * 100}
+                          r="1.1"
+                          fill="#FFFFFF"
+                          stroke="#3B82F6"
+                          strokeWidth="0.35"
+                          className="pointer-events-auto cursor-ew-resize"
+                          onPointerDown={(e) => startMaskHandleDrag(e, 'resize-e', selectedMask)}
+                        />
+                        <circle
+                          cx={(g.cx - g.rx) * 100}
+                          cy={g.cy * 100}
+                          r="1.1"
+                          fill="#FFFFFF"
+                          stroke="#3B82F6"
+                          strokeWidth="0.35"
+                          className="pointer-events-auto cursor-ew-resize"
+                          onPointerDown={(e) => startMaskHandleDrag(e, 'resize-w', selectedMask)}
+                        />
+                        <circle
+                          cx={g.cx * 100}
+                          cy={(g.cy - g.ry) * 100}
+                          r="1.1"
+                          fill="#FFFFFF"
+                          stroke="#3B82F6"
+                          strokeWidth="0.35"
+                          className="pointer-events-auto cursor-ns-resize"
+                          onPointerDown={(e) => startMaskHandleDrag(e, 'resize-n', selectedMask)}
+                        />
+                        <circle
+                          cx={g.cx * 100}
+                          cy={(g.cy + g.ry) * 100}
+                          r="1.1"
+                          fill="#FFFFFF"
+                          stroke="#3B82F6"
+                          strokeWidth="0.35"
+                          className="pointer-events-auto cursor-ns-resize"
+                          onPointerDown={(e) => startMaskHandleDrag(e, 'resize-s', selectedMask)}
+                        />
+                        {/* Rotation Handle above top edge */}
+                        <line
+                          x1={g.cx * 100}
+                          y1={(g.cy - g.ry) * 100}
+                          x2={g.cx * 100}
+                          y2={(g.cy - g.ry - 0.05) * 100}
+                          stroke="#06B6D4"
+                          strokeWidth="0.3"
+                        />
+                        <circle
+                          cx={g.cx * 100}
+                          cy={(g.cy - g.ry - 0.05) * 100}
+                          r="1.1"
+                          fill="#06B6D4"
+                          stroke="#FFFFFF"
+                          strokeWidth="0.3"
+                          className="pointer-events-auto cursor-grab"
+                          onPointerDown={(e) => startMaskHandleDrag(e, 'rotate', selectedMask)}
+                        />
+                      </>
+                    )}
+                  </g>
+                )}
+              </svg>
+            );
+          })()}
 
           {/* Face Detection, Selection & Manual Face Overlay */}
           {(showFaceBoxes || manualFaceMode) &&
@@ -940,36 +1433,103 @@ export const ImageViewport: React.FC = () => {
               {renderElapsedMs > 0 && needsBackendBase ? ` (AI ${renderElapsedMs} ms)` : ''}
             </span>
           )}
+          {uploadedDims.width > 0 && (
+            <span
+              className="hidden xl:inline text-[10.5px] text-[#9CA3AF] tabular-nums border-l border-[#262E3D] pl-2"
+              title={`Đang hiển thị texture ${uploadedDims.width}×${uploadedDims.height} px${srcDims.width ? ` / Ảnh gốc ${srcDims.width}×${srcDims.height} px` : ''}`}
+            >
+              {uploadedDims.width}×{uploadedDims.height}
+            </span>
+          )}
           <span className="hidden 2xl:inline text-[#6B7280] border-l border-[#262E3D] pl-2">
-            Ctrl + Cuộn: Phóng to/thu nhỏ • Kéo: Di chuyển • Giữ Space: Xem ảnh gốc
+            Ctrl + Cuộn: Phóng to/thu nhỏ • 0: Vừa khung • 1: 100% gốc • Giữ Space: Xem ảnh gốc
           </span>
         </div>
 
-        <div className="pointer-events-auto h-7 flex items-center gap-0.5 bg-[#161B22]/90 backdrop-blur border border-[#262E3D] px-1 rounded-lg shadow-lg shrink-0">
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="pointer-events-auto h-7 flex items-center gap-0.5 bg-[#161B22]/90 backdrop-blur border border-[#262E3D] px-1 rounded-lg shadow-lg shrink-0"
+        >
           <button
-            onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))}
+            onClick={() => {
+              setZoomMode('fit');
+              setPan({ x: 0, y: 0 });
+            }}
+            className={`mg-btn text-[10.5px] font-medium px-1.5 py-0.5 rounded ${
+              zoomMode === 'fit' ? 'bg-[#3B82F6] text-white' : 'hover:bg-[#262F3D] text-[#D1D5DB]'
+            }`}
+            title="Vừa khung hình (Phím 0)"
+          >
+            Vừa khung
+          </button>
+          <button
+            onClick={() => {
+              setZoomMode('fill');
+              setPan({ x: 0, y: 0 });
+            }}
+            className={`mg-btn text-[10.5px] font-medium px-1.5 py-0.5 rounded ${
+              zoomMode === 'fill' ? 'bg-[#3B82F6] text-white' : 'hover:bg-[#262F3D] text-[#D1D5DB]'
+            }`}
+            title="Lấp đầy vùng xem ảnh"
+          >
+            Lấp đầy
+          </button>
+          <div className="h-3.5 w-px bg-[#262E3D] mx-0.5" />
+          <button
+            onClick={() => {
+              const next = Math.max(Math.min(0.1, fitScale * 0.5), +(effectiveScale / 1.25).toFixed(4));
+              setZoomMode('custom');
+              setScale(next);
+            }}
             aria-label="Thu nhỏ"
             className="mg-btn p-1 rounded hover:bg-[#262F3D] text-[#D1D5DB]"
             title="Thu nhỏ"
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
-          <button
-            onClick={() => {
-              if (Math.abs(zoom - 1) < 0.05) {
-                setZoom(2);
-              } else {
-                setZoom(1);
+          <select
+            aria-label="Mức phóng đại"
+            value={
+              zoomMode === 'fit'
+                ? 'fit'
+                : zoomMode === 'fill'
+                ? 'fill'
+                : [1, 2, 3, 4].includes(Number(effectiveScale.toFixed(2)))
+                ? String(Number(effectiveScale.toFixed(2)))
+                : 'custom'
+            }
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === 'fit') {
+                setZoomMode('fit');
                 setPan({ x: 0, y: 0 });
+              } else if (v === 'fill') {
+                setZoomMode('fill');
+                setPan({ x: 0, y: 0 });
+              } else if (v !== 'custom') {
+                setZoomMode('custom');
+                setScale(Number(v));
               }
             }}
-            className="mg-btn text-[11px] font-medium px-1.5 py-0.5 rounded hover:bg-[#262F3D] text-[#F3F4F6] tabular-nums min-w-[44px] text-center"
-            title="Bấm để chuyển nhanh giữa Vừa khung (100%) và Phóng to 200%"
+            className="bg-transparent text-[11px] font-semibold text-[#F3F4F6] px-1 py-0.5 rounded hover:bg-[#262F3D] outline-none tabular-nums cursor-pointer"
+            title="Tỷ lệ pixel gốc thực tế (100% = 1:1 pixel nguồn)"
           >
-            {Math.round(zoom * 100)}%
-          </button>
+            <option value="fit">Vừa ({Math.round(fitScale * 100)}%)</option>
+            <option value="fill">Đầy ({Math.round(fillScale * 100)}%)</option>
+            <option value="1">100%</option>
+            <option value="2">200%</option>
+            <option value="3">300%</option>
+            <option value="4">400%</option>
+            {zoomMode === 'custom' && ![1, 2, 3, 4].includes(Number(effectiveScale.toFixed(2))) && (
+              <option value="custom">{Math.round(effectiveScale * 100)}%</option>
+            )}
+          </select>
           <button
-            onClick={() => setZoom((z) => Math.min(5, +(z + 0.25).toFixed(2)))}
+            onClick={() => {
+              const next = Math.min(4.0, +(effectiveScale * 1.25).toFixed(4));
+              setZoomMode('custom');
+              setScale(next);
+            }}
             aria-label="Phóng to"
             className="mg-btn p-1 rounded hover:bg-[#262F3D] text-[#D1D5DB]"
             title="Phóng to"
@@ -978,12 +1538,12 @@ export const ImageViewport: React.FC = () => {
           </button>
           <button
             onClick={() => {
-              setZoom(1);
-              setPan({ x: 0, y: 0 });
+              setZoomMode('custom');
+              setScale(1.0);
             }}
-            aria-label="Vừa khung"
+            aria-label="Tỷ lệ gốc 100%"
             className="mg-btn p-1 rounded hover:bg-[#262F3D] text-[#D1D5DB]"
-            title="Vừa khung hình (Phím 0)"
+            title="Xem đúng tỷ lệ gốc 100% (1:1 pixel, Phím 1)"
           >
             <Maximize2 className="w-3.5 h-3.5" />
           </button>
