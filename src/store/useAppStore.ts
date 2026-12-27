@@ -35,6 +35,46 @@ import {
   XMPParams,
 } from '../types';
 
+export type ToastVariant = 'info' | 'success' | 'warning' | 'error';
+
+export interface PasteCategories {
+  preset: boolean;
+  toneColor: boolean;
+  hslGrading: boolean;
+  detail: boolean;
+  beauty: boolean;
+  enhance: boolean;
+}
+
+export const DEFAULT_PASTE_CATEGORIES: PasteCategories = {
+  preset: true,
+  toneColor: true,
+  hslGrading: true,
+  detail: true,
+  beauty: true,
+  enhance: true,
+};
+
+const FAV_PRESETS_KEY = 'mgphoto.favoritePresets.v1';
+const RECENT_PRESETS_KEY = 'mgphoto.recentPresets.v1';
+
+function readStringList(key: string): string[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || '[]');
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStringList(key: string, list: string[]): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(list));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 interface AppStore {
   backendReady: boolean;
   gpuInfo: GPUInfo | null;
@@ -53,8 +93,13 @@ interface AppStore {
   presetFolder: string;
   presets: PresetSummary[];
   combos: ComboPreset[];
+  favoritePresetIds: string[];
+  recentPresetIds: string[];
+  previewPreset: PresetSummary | null;
 
   editsByPhoto: Record<string, PhotoEditState>;
+  exportedPhotoIds: Record<string, boolean>;
+  failedExportPhotoIds: Record<string, boolean>;
   analysisByPhoto: Record<string, PhotoAnalysisResult>;
   autoDevelopByPhoto: Record<string, AutoDevelopReport>;
   preAiXmpByPhoto: Record<string, XMPParams>;
@@ -62,6 +107,10 @@ interface AppStore {
   undoStackByPhoto: Record<string, PhotoEditState[]>;
   redoStackByPhoto: Record<string, PhotoEditState[]>;
   clipboardEdit: PhotoEditState | null;
+
+  // Save state
+  saveStatus: 'saved' | 'saving';
+  lastSavedAt: number | null;
 
   // Viewport UI state
   compareMode: boolean;
@@ -75,10 +124,12 @@ interface AppStore {
   activeLutId: string | null;
   lutStrength: number;
   toastMessage: string | null;
+  toastVariant: ToastVariant;
 
   // Modals & Live Export / Batch Auto-Develop
   exportModalOpen: boolean;
   settingsModalOpen: boolean;
+  shortcutsModalOpen: boolean;
   exportProgress: ExportProgressEvent | null;
   autoDevelopProgress: AutoDevelopProgressEvent | null;
 
@@ -106,6 +157,9 @@ interface AppStore {
 
   setPresets: (folder: string, presets: PresetSummary[]) => void;
   setCombos: (combos: ComboPreset[]) => void;
+  toggleFavoritePreset: (presetId: string) => void;
+  setPreviewPreset: (preset: PresetSummary | null) => void;
+  markPhotosExported: (exportedIds: string[], failedIds?: string[]) => void;
 
   getEdit: (photoId: string | null) => PhotoEditState;
   applyPresetToActive: (preset: PresetSummary | null) => void;
@@ -132,6 +186,7 @@ interface AppStore {
   syncActiveToAlbum: () => void;
   copyActiveEdit: () => void;
   pasteEditToSelected: () => void;
+  pasteEditCategoriesToSelected: (categories: PasteCategories) => void;
 
   setCompareMode: (v: boolean) => void;
   setShowFaceBoxes: (v: boolean) => void;
@@ -150,10 +205,11 @@ interface AppStore {
   removeCustomLUT: (id: string) => void;
   setActiveLutId: (id: string | null) => void;
   setLutStrength: (v: number) => void;
-  showToast: (msg: string) => void;
+  showToast: (msg: string, variant?: ToastVariant) => void;
 
   setExportModalOpen: (v: boolean) => void;
   setSettingsModalOpen: (v: boolean) => void;
+  setShortcutsModalOpen: (v: boolean) => void;
   setExportProgress: (ev: ExportProgressEvent | null) => void;
   setAutoDevelopProgress: (ev: AutoDevelopProgressEvent | null) => void;
 }
@@ -192,8 +248,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
   presetFolder: '',
   presets: [],
   combos: [],
+  favoritePresetIds: readStringList(FAV_PRESETS_KEY),
+  recentPresetIds: readStringList(RECENT_PRESETS_KEY),
+  previewPreset: null,
 
   editsByPhoto: {},
+  exportedPhotoIds: {},
+  failedExportPhotoIds: {},
   analysisByPhoto: {},
   autoDevelopByPhoto: {},
   preAiXmpByPhoto: {},
@@ -201,6 +262,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
   undoStackByPhoto: {},
   redoStackByPhoto: {},
   clipboardEdit: null,
+
+  saveStatus: 'saved',
+  lastSavedAt: null,
 
   compareMode: false,
   showFaceBoxes: false,
@@ -213,9 +277,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
   activeLutId: null,
   lutStrength: 80,
   toastMessage: null,
+  toastVariant: 'info',
 
   exportModalOpen: false,
   settingsModalOpen: false,
+  shortcutsModalOpen: false,
   exportProgress: null,
   autoDevelopProgress: null,
 
@@ -265,6 +331,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
       activePhotoId: firstId,
       selectedPhotoIds: firstId ? [firstId] : [],
       editsByPhoto: {},
+      exportedPhotoIds: {},
+      failedExportPhotoIds: {},
       analysisByPhoto: {},
       autoDevelopByPhoto: {},
       preAiXmpByPhoto: {},
@@ -408,6 +476,31 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setPresets: (folder, presets) => set({ presetFolder: folder, presets }),
   setCombos: (combos) => set({ combos }),
 
+  toggleFavoritePreset: (presetId) => {
+    const cur = get().favoritePresetIds;
+    const exists = cur.includes(presetId);
+    const next = exists ? cur.filter((id) => id !== presetId) : [presetId, ...cur];
+    writeStringList(FAV_PRESETS_KEY, next);
+    set({ favoritePresetIds: next });
+  },
+
+  setPreviewPreset: (preset) => set({ previewPreset: preset }),
+
+  markPhotosExported: (exportedIds, failedIds = []) => {
+    set((s) => {
+      const nextExp = { ...s.exportedPhotoIds };
+      const nextFail = { ...s.failedExportPhotoIds };
+      for (const id of exportedIds) {
+        nextExp[id] = true;
+        delete nextFail[id];
+      }
+      for (const id of failedIds) {
+        nextFail[id] = true;
+      }
+      return { exportedPhotoIds: nextExp, failedExportPhotoIds: nextFail };
+    });
+  },
+
   getEdit: (photoId) => {
     if (!photoId) return createDefaultEdit();
     return get().editsByPhoto[photoId] || createDefaultEdit();
@@ -425,6 +518,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
       current.adjust.preset_amount = 100;
     }
     const prevStack = (undoStackByPhoto[activePhotoId] || []).slice(-19);
+    const nextRecent = preset
+      ? [preset.id, ...get().recentPresetIds.filter((id) => id !== preset.id)].slice(0, 12)
+      : get().recentPresetIds;
+    if (preset) writeStringList(RECENT_PRESETS_KEY, nextRecent);
+
     set((s) => {
       const nextPre = { ...s.preAiXmpByPhoto };
       const nextRep = { ...s.autoDevelopByPhoto };
@@ -432,13 +530,18 @@ export const useAppStore = create<AppStore>((set, get) => ({
       delete nextRep[activePhotoId];
       return {
         editsByPhoto: { ...s.editsByPhoto, [activePhotoId]: current },
+        recentPresetIds: nextRecent,
+        previewPreset: null,
         preAiXmpByPhoto: nextPre,
         autoDevelopByPhoto: nextRep,
         undoStackByPhoto: { ...s.undoStackByPhoto, [activePhotoId]: [...prevStack, prev] },
         redoStackByPhoto: { ...s.redoStackByPhoto, [activePhotoId]: [] },
+        saveStatus: 'saving',
       };
     });
-    void savePhotoEditToDB(activePhotoId, current);
+    void savePhotoEditToDB(activePhotoId, current).finally(() =>
+      set({ saveStatus: 'saved', lastSavedAt: Date.now() })
+    );
   },
 
   applyPresetToAlbum: (preset) => {
@@ -514,8 +617,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (!activePhotoId) return;
     const cur = cloneEdit(editsByPhoto[activePhotoId] || createDefaultEdit());
     cur.xmp = { ...cur.xmp, ...patch };
-    set({ editsByPhoto: { ...editsByPhoto, [activePhotoId]: cur } });
-    void savePhotoEditToDB(activePhotoId, cur);
+    set({ editsByPhoto: { ...editsByPhoto, [activePhotoId]: cur }, saveStatus: 'saving' });
+    void savePhotoEditToDB(activePhotoId, cur).finally(() =>
+      set({ saveStatus: 'saved', lastSavedAt: Date.now() })
+    );
   },
 
   updateActiveHSL: (kind, channel, val) => {
@@ -526,8 +631,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
       ...cur.xmp,
       [kind]: { ...cur.xmp[kind], [channel]: val },
     };
-    set({ editsByPhoto: { ...editsByPhoto, [activePhotoId]: cur } });
-    void savePhotoEditToDB(activePhotoId, cur);
+    set({ editsByPhoto: { ...editsByPhoto, [activePhotoId]: cur }, saveStatus: 'saving' });
+    void savePhotoEditToDB(activePhotoId, cur).finally(() =>
+      set({ saveStatus: 'saved', lastSavedAt: Date.now() })
+    );
   },
 
   updateActiveAdjust: (patch) => {
@@ -535,8 +642,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (!activePhotoId) return;
     const cur = cloneEdit(editsByPhoto[activePhotoId] || createDefaultEdit());
     cur.adjust = { ...cur.adjust, ...patch };
-    set({ editsByPhoto: { ...editsByPhoto, [activePhotoId]: cur } });
-    void savePhotoEditToDB(activePhotoId, cur);
+    set({ editsByPhoto: { ...editsByPhoto, [activePhotoId]: cur }, saveStatus: 'saving' });
+    void savePhotoEditToDB(activePhotoId, cur).finally(() =>
+      set({ saveStatus: 'saved', lastSavedAt: Date.now() })
+    );
   },
 
   updateActiveBeauty: (patch) => {
@@ -544,8 +653,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (!activePhotoId) return;
     const cur = cloneEdit(editsByPhoto[activePhotoId] || createDefaultEdit());
     cur.beauty = { ...cur.beauty, ...patch };
-    set({ editsByPhoto: { ...editsByPhoto, [activePhotoId]: cur } });
-    void savePhotoEditToDB(activePhotoId, cur);
+    set({ editsByPhoto: { ...editsByPhoto, [activePhotoId]: cur }, saveStatus: 'saving' });
+    void savePhotoEditToDB(activePhotoId, cur).finally(() =>
+      set({ saveStatus: 'saved', lastSavedAt: Date.now() })
+    );
   },
 
   updateActiveEnhance: (patch) => {
@@ -553,8 +664,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (!activePhotoId) return;
     const cur = cloneEdit(editsByPhoto[activePhotoId] || createDefaultEdit());
     cur.enhance = { ...cur.enhance, ...patch };
-    set({ editsByPhoto: { ...editsByPhoto, [activePhotoId]: cur } });
-    void savePhotoEditToDB(activePhotoId, cur);
+    set({ editsByPhoto: { ...editsByPhoto, [activePhotoId]: cur }, saveStatus: 'saving' });
+    void savePhotoEditToDB(activePhotoId, cur).finally(() =>
+      set({ saveStatus: 'saved', lastSavedAt: Date.now() })
+    );
   },
 
   resetActiveEdit: () => {
@@ -832,7 +945,94 @@ export const useAppStore = create<AppStore>((set, get) => ({
       };
     }
     set({ editsByPhoto: next });
-    get().showToast(`Đã dán cài đặt cho ${selectedPhotoIds.length} ảnh đã chọn.`);
+    get().showToast(`Đã dán cài đặt cho ${selectedPhotoIds.length} ảnh đã chọn.`, 'success');
+  },
+
+  pasteEditCategoriesToSelected: (categories) => {
+    const { clipboardEdit, selectedPhotoIds, editsByPhoto } = get();
+    if (!clipboardEdit || selectedPhotoIds.length === 0) return;
+    const next = { ...editsByPhoto };
+    for (const id of selectedPhotoIds) {
+      const existing = cloneEdit(next[id] || createDefaultEdit());
+      if (categories.preset) {
+        existing.preset_id = clipboardEdit.preset_id;
+        existing.preset_name = clipboardEdit.preset_name;
+        existing.adjust.preset_amount = clipboardEdit.adjust.preset_amount;
+      }
+      if (categories.toneColor) {
+        existing.xmp = {
+          ...existing.xmp,
+          auto_tone: clipboardEdit.xmp.auto_tone,
+          convert_to_grayscale: clipboardEdit.xmp.convert_to_grayscale,
+          temp: clipboardEdit.xmp.temp,
+          tint: clipboardEdit.xmp.tint,
+          exposure: clipboardEdit.xmp.exposure,
+          contrast: clipboardEdit.xmp.contrast,
+          highlights: clipboardEdit.xmp.highlights,
+          shadows: clipboardEdit.xmp.shadows,
+          whites: clipboardEdit.xmp.whites,
+          blacks: clipboardEdit.xmp.blacks,
+          vibrance: clipboardEdit.xmp.vibrance,
+          saturation: clipboardEdit.xmp.saturation,
+          parametric_shadows: clipboardEdit.xmp.parametric_shadows,
+          parametric_darks: clipboardEdit.xmp.parametric_darks,
+          parametric_lights: clipboardEdit.xmp.parametric_lights,
+          parametric_highlights: clipboardEdit.xmp.parametric_highlights,
+          tone_curve_rgb: clipboardEdit.xmp.tone_curve_rgb.map(([x, y]) => [x, y]),
+          tone_curve_red: clipboardEdit.xmp.tone_curve_red.map(([x, y]) => [x, y]),
+          tone_curve_green: clipboardEdit.xmp.tone_curve_green.map(([x, y]) => [x, y]),
+          tone_curve_blue: clipboardEdit.xmp.tone_curve_blue.map(([x, y]) => [x, y]),
+        };
+      }
+      if (categories.hslGrading) {
+        existing.xmp = {
+          ...existing.xmp,
+          hsl_hue: { ...clipboardEdit.xmp.hsl_hue },
+          hsl_sat: { ...clipboardEdit.xmp.hsl_sat },
+          hsl_lum: { ...clipboardEdit.xmp.hsl_lum },
+          split_shadow_hue: clipboardEdit.xmp.split_shadow_hue,
+          split_shadow_sat: clipboardEdit.xmp.split_shadow_sat,
+          split_highlight_hue: clipboardEdit.xmp.split_highlight_hue,
+          split_highlight_sat: clipboardEdit.xmp.split_highlight_sat,
+          split_balance: clipboardEdit.xmp.split_balance,
+          cg_midtone_hue: clipboardEdit.xmp.cg_midtone_hue,
+          cg_midtone_sat: clipboardEdit.xmp.cg_midtone_sat,
+          shadow_tint: clipboardEdit.xmp.shadow_tint,
+          cal_red_hue: clipboardEdit.xmp.cal_red_hue,
+          cal_red_sat: clipboardEdit.xmp.cal_red_sat,
+          cal_green_hue: clipboardEdit.xmp.cal_green_hue,
+          cal_green_sat: clipboardEdit.xmp.cal_green_sat,
+          cal_blue_hue: clipboardEdit.xmp.cal_blue_hue,
+          cal_blue_sat: clipboardEdit.xmp.cal_blue_sat,
+        };
+      }
+      if (categories.detail) {
+        existing.xmp = {
+          ...existing.xmp,
+          texture: clipboardEdit.xmp.texture,
+          clarity: clipboardEdit.xmp.clarity,
+          dehaze: clipboardEdit.xmp.dehaze,
+          sharpness: clipboardEdit.xmp.sharpness,
+          sharpen_edge_masking: clipboardEdit.xmp.sharpen_edge_masking,
+          vignette_amount: clipboardEdit.xmp.vignette_amount,
+        };
+      }
+      if (categories.beauty) {
+        existing.beauty = {
+          ...clipboardEdit.beauty,
+          manual_faces: existing.beauty.manual_faces || [],
+          excluded_faces: existing.beauty.excluded_faces || [],
+          unselected_faces: existing.beauty.unselected_faces || [],
+        };
+      }
+      if (categories.enhance) {
+        existing.enhance = { ...clipboardEdit.enhance };
+      }
+      next[id] = existing;
+      void savePhotoEditToDB(id, existing);
+    }
+    set({ editsByPhoto: next, saveStatus: 'saved', lastSavedAt: Date.now() });
+    get().showToast(`Đã dán nhóm chỉnh sửa đã chọn cho ${selectedPhotoIds.length} ảnh.`, 'success');
   },
 
   setCompareMode: (v) => set({ compareMode: v }),
@@ -981,8 +1181,17 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setActiveLutId: (id) => set({ activeLutId: id }),
   setLutStrength: (v) => set({ lutStrength: v }),
 
-  showToast: (msg) => {
-    set({ toastMessage: msg });
+  showToast: (msg, variant) => {
+    const inferred: ToastVariant =
+      variant ??
+      (/^(lỗi|không thể|thất bại)/i.test(msg)
+        ? 'error'
+        : /^(cảnh báo|chú ý|vui lòng)/i.test(msg)
+        ? 'warning'
+        : /^(đã |hoàn tất|khôi phục)/i.test(msg)
+        ? 'success'
+        : 'info');
+    set({ toastMessage: msg, toastVariant: inferred });
     setTimeout(() => {
       if (get().toastMessage === msg) {
         set({ toastMessage: null });
@@ -992,6 +1201,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   setExportModalOpen: (v) => set({ exportModalOpen: v }),
   setSettingsModalOpen: (v) => set({ settingsModalOpen: v }),
+  setShortcutsModalOpen: (v) => set({ shortcutsModalOpen: v }),
   setExportProgress: (ev) => set({ exportProgress: ev }),
   setAutoDevelopProgress: (ev) => set({ autoDevelopProgress: ev }),
 }));

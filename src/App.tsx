@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Loader2, UploadCloud } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Info, Loader2, UploadCloud, X, XCircle } from 'lucide-react';
 import { api, WS_URL } from './api/client';
 import { loadAllLUTsFromDB } from './db/catalogDb';
 import { floatDataToRgbaLUT } from './engine/lutEngine';
@@ -17,6 +17,9 @@ import { loadPreferences, readSynchronousPreferences, subscribePreferences } fro
 export default function App() {
   const backendReady = useAppStore((s) => s.backendReady);
   const toastMessage = useAppStore((s) => s.toastMessage);
+  const toastVariant = useAppStore((s) => s.toastVariant);
+  const shortcutsModalOpen = useAppStore((s) => s.shortcutsModalOpen);
+  const setShortcutsModalOpen = useAppStore((s) => s.setShortcutsModalOpen);
   const setBackendReady = useAppStore((s) => s.setBackendReady);
   const setAICatalog = useAppStore((s) => s.setAICatalog);
   const setCombos = useAppStore((s) => s.setCombos);
@@ -42,6 +45,15 @@ export default function App() {
     const unsubscribe = subscribePreferences((prefs) => { setReducedMotion(prefs.reducedMotion); useAppStore.getState().setShowFaceBoxes(prefs.showFaceBoxes); });
     return () => { live = false; unsubscribe(); };
   }, []);
+
+  useEffect(() => {
+    if (!shortcutsModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShortcutsModalOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [shortcutsModalOpen, setShortcutsModalOpen]);
 
   // Keep branded startup splash visible briefly so logo & tagline always appear smoothly on launch
   useEffect(() => {
@@ -146,6 +158,24 @@ export default function App() {
             updateModelProgress(data);
           } else if (data.type === 'export_progress') {
             setExportProgress(data);
+            if (data.status === 'done') {
+              const s = useAppStore.getState();
+              const failedFiles = new Set<string>(
+                Array.isArray(data.errors) ? data.errors.map((e: string) => e.toLowerCase()) : []
+              );
+              const exportedIds: string[] = [];
+              const failedIds: string[] = [];
+              for (const p of s.photos) {
+                const isFailed = Array.from(failedFiles).some((err) =>
+                  err.includes(p.name.toLowerCase())
+                );
+                if (isFailed) failedIds.push(p.id);
+                else exportedIds.push(p.id);
+              }
+              if (exportedIds.length > 0 || failedIds.length > 0) {
+                s.markPhotosExported(exportedIds, failedIds);
+              }
+            }
           } else if (data.type === 'auto_develop_progress') {
             setAutoDevelopProgress(data);
             if (data.latest_result?.image_path) {
@@ -308,10 +338,84 @@ export default function App() {
         </div>
       )}
 
-      {/* Clean Studio Toast */}
+      {/* Studio Toast Notification (positioned cleanly top-center below TopBar so it never covers Filmstrip/controls) */}
       {toastMessage && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-[#1E2530] border border-[#364152] text-[#F3F4F6] text-xs font-medium shadow-2xl">
-          {toastMessage}
+        <div
+          role="status"
+          aria-live="polite"
+          className={`mg-toast fixed top-[60px] left-1/2 z-50 px-3.5 py-2 rounded-xl border text-xs font-medium shadow-2xl flex items-center gap-2 max-w-[90vw] ${
+            toastVariant === 'error'
+              ? 'bg-[#2A1418] border-red-500/45 text-red-200'
+              : toastVariant === 'warning'
+              ? 'bg-[#2A2010] border-amber-500/45 text-amber-200'
+              : toastVariant === 'success'
+              ? 'bg-[#10241D] border-emerald-500/40 text-emerald-200'
+              : 'bg-[#1E2530] border-[#364152] text-[#F3F4F6]'
+          }`}
+        >
+          {toastVariant === 'error' ? (
+            <XCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+          ) : toastVariant === 'warning' ? (
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          ) : toastVariant === 'success' ? (
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          ) : (
+            <Info className="w-3.5 h-3.5 text-[#60A5FA] shrink-0" />
+          )}
+          <span className="truncate">{toastMessage}</span>
+        </div>
+      )}
+
+      {/* Keyboard Shortcuts Reference Modal */}
+      {shortcutsModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Phím tắt mgPhoto"
+          onClick={() => setShortcutsModalOpen(false)}
+          className="mg-modal-backdrop fixed inset-0 z-50 bg-[var(--overlay-bg)] backdrop-blur-[3px] flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="mg-modal-panel bg-[#161B22] rounded-2xl border border-[#364152] shadow-2xl w-full max-w-[520px] overflow-hidden text-[#F3F4F6]"
+          >
+            <div className="px-5 py-3.5 border-b border-[#262E3D] flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-bold">Phím tắt chỉnh sửa nhanh</h2>
+                <p className="text-[11px] text-[#9CA3AF]">Thao tác mượt mà như Lightroom Classic</p>
+              </div>
+              <button
+                aria-label="Đóng"
+                onClick={() => setShortcutsModalOpen(false)}
+                className="mg-btn p-1.5 rounded-lg hover:bg-[#262F3D] text-[#9CA3AF] hover:text-[#F3F4F6]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 grid grid-cols-2 gap-x-6 gap-y-2.5 text-xs">
+              {[
+                ['Space (giữ)', 'Xem ảnh gốc nhanh'],
+                ['\\ hoặc B', 'Bật/tắt So sánh Trước/Sau'],
+                ['C', 'Bật/tắt công cụ Cắt & Xoay'],
+                ['Ctrl + Cuộn', 'Phóng to / Thu nhỏ tại con trỏ'],
+                ['0', 'Vừa khung hình'],
+                ['Nhấp đúp ảnh', 'Phóng to 220% / Vừa khung'],
+                ['← / →', 'Chuyển ảnh trước / sau'],
+                ['Home / End', 'Về ảnh đầu / cuối Album'],
+                ['Ctrl + Z / Y', 'Hoàn tác / Làm lại'],
+                ['Ctrl + C / V', 'Sao chép / Dán chỉnh sửa'],
+                ['Ctrl + A', 'Chọn toàn bộ ảnh'],
+                ['Del', 'Loại ảnh khỏi danh sách'],
+              ].map(([k, desc]) => (
+                <div key={k} className="flex items-center justify-between gap-2 py-1 border-b border-[#262E3D]/60">
+                  <span className="text-[#9CA3AF]">{desc}</span>
+                  <kbd className="px-1.5 py-0.5 rounded bg-[#0D1117] border border-[#364152] text-[10.5px] font-semibold text-[#F3F4F6] shrink-0">
+                    {k}
+                  </kbd>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       )}
     </div>

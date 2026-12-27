@@ -1,18 +1,58 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
   CheckSquare,
+  ChevronDown,
   Clipboard,
   ClipboardPaste,
   Layers,
   RotateCcw,
   ScanSearch,
+  Sliders,
   Sparkles,
   Trash2,
 } from 'lucide-react';
 import { AutoDevelopEngine } from '../ai/AutoDevelopEngine';
 import { api } from '../api/client';
-import { useAppStore } from '../store/useAppStore';
+import {
+  DEFAULT_PASTE_CATEGORIES,
+  PasteCategories,
+  useAppStore,
+} from '../store/useAppStore';
 import { readSynchronousPreferences } from '../store/preferences';
+import { PhotoEditState } from '../types';
+
+function hasManualEdits(edit?: PhotoEditState): boolean {
+  if (!edit) return false;
+  if (edit.preset_id) return true;
+  const x = edit.xmp;
+  if (
+    x.auto_tone ||
+    x.convert_to_grayscale ||
+    x.exposure !== 0 ||
+    x.contrast !== 0 ||
+    x.highlights !== 0 ||
+    x.shadows !== 0 ||
+    x.whites !== 0 ||
+    x.blacks !== 0 ||
+    x.temp !== 0 ||
+    x.tint !== 0 ||
+    x.vibrance !== 0 ||
+    x.saturation !== 0 ||
+    x.texture !== 0 ||
+    x.clarity !== 0 ||
+    x.dehaze !== 0 ||
+    x.sharpness !== 0 ||
+    x.vignette_amount !== 0
+  ) {
+    return true;
+  }
+  const a = edit.adjust;
+  if (Math.abs(a.rotate_deg) > 0.01 || a.crop_w < 0.999 || a.crop_h < 0.999) return true;
+  return false;
+}
 
 const ITEM_WIDTH = 90;
 const ITEM_GAP = 8;
@@ -33,6 +73,8 @@ export const Filmstrip: React.FC = () => {
   const activePhotoId = useAppStore((s) => s.activePhotoId);
   const selectedPhotoIds = useAppStore((s) => s.selectedPhotoIds);
   const editsByPhoto = useAppStore((s) => s.editsByPhoto);
+  const exportedPhotoIds = useAppStore((s) => s.exportedPhotoIds);
+  const failedExportPhotoIds = useAppStore((s) => s.failedExportPhotoIds);
   const analysisByPhoto = useAppStore((s) => s.analysisByPhoto);
   const autoDevelopByPhoto = useAppStore((s) => s.autoDevelopByPhoto);
   const clipboardEdit = useAppStore((s) => s.clipboardEdit);
@@ -49,11 +91,15 @@ export const Filmstrip: React.FC = () => {
   const syncActiveToAlbum = useAppStore((s) => s.syncActiveToAlbum);
   const copyActiveEdit = useAppStore((s) => s.copyActiveEdit);
   const pasteEditToSelected = useAppStore((s) => s.pasteEditToSelected);
+  const pasteEditCategoriesToSelected = useAppStore((s) => s.pasteEditCategoriesToSelected);
   const undoActiveEdit = useAppStore((s) => s.undoActiveEdit);
   const redoActiveEdit = useAppStore((s) => s.redoActiveEdit);
   const resetPhotoEdit = useAppStore((s) => s.resetPhotoEdit);
   const applyAutoDevelopReport = useAppStore((s) => s.applyAutoDevelopReport);
   const showToast = useAppStore((s) => s.showToast);
+
+  const [pasteMenuOpen, setPasteMenuOpen] = useState(false);
+  const [pasteCats, setPasteCats] = useState<PasteCategories>(DEFAULT_PASTE_CATEGORIES);
 
   const stripRef = useRef<HTMLDivElement>(null);
   const [scrollLeft, setScrollLeft] = useState(0);
@@ -368,7 +414,7 @@ export const Filmstrip: React.FC = () => {
           {selectedPhotoIds.length > 1 && (
             <button
               onClick={syncActiveToSelected}
-              className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#1E3A5F]/60 hover:bg-[#1E3A5F] text-[#93C5FD] font-medium whitespace-nowrap"
+              className="mg-btn flex items-center gap-1 px-2 py-0.5 rounded bg-[#1E3A5F]/60 hover:bg-[#1E3A5F] text-[#93C5FD] font-medium whitespace-nowrap"
               title="Áp cài đặt màu & AI của ảnh hiện tại cho các ảnh đang chọn"
             >
               <Layers className="w-3 h-3" />
@@ -378,23 +424,87 @@ export const Filmstrip: React.FC = () => {
           <button
             disabled={!activePhotoId}
             onClick={copyActiveEdit}
-            className="flex items-center gap-1 px-2 py-0.5 rounded hover:bg-[#1E2530] text-[#D1D5DB] disabled:opacity-35 whitespace-nowrap"
+            className="mg-btn flex items-center gap-1 px-2 py-0.5 rounded hover:bg-[#1E2530] text-[#D1D5DB] disabled:opacity-35 whitespace-nowrap"
+            title="Sao chép thông số chỉnh sửa của ảnh hiện tại (Ctrl+C)"
           >
             <Clipboard className="w-3 h-3" />
             Sao chép
           </button>
-          <button
-            disabled={!clipboardEdit || selectedPhotoIds.length === 0}
-            onClick={pasteEditToSelected}
-            className="flex items-center gap-1 px-2 py-0.5 rounded hover:bg-[#1E3A5F]/50 text-[#60A5FA] font-medium disabled:opacity-35 whitespace-nowrap"
-          >
-            <ClipboardPaste className="w-3 h-3" />
-            Dán ({selectedPhotoIds.length})
-          </button>
+          <div className="relative flex items-center">
+            <button
+              disabled={!clipboardEdit || selectedPhotoIds.length === 0}
+              onClick={pasteEditToSelected}
+              className="mg-btn flex items-center gap-1 px-2 py-0.5 rounded-l hover:bg-[#1E3A5F]/50 text-[#60A5FA] font-medium disabled:opacity-35 whitespace-nowrap"
+              title="Dán toàn bộ chỉnh sửa vào ảnh đang chọn (Ctrl+V)"
+            >
+              <ClipboardPaste className="w-3 h-3" />
+              Dán ({selectedPhotoIds.length})
+            </button>
+            <button
+              disabled={!clipboardEdit || selectedPhotoIds.length === 0}
+              onClick={() => setPasteMenuOpen((v) => !v)}
+              aria-label="Chọn nhóm chỉnh sửa để dán"
+              className="mg-btn px-1 py-0.5 rounded-r hover:bg-[#1E3A5F]/50 text-[#60A5FA] disabled:opacity-35"
+              title="Dán chọn lọc từng nhóm thông số (Ánh sáng, HSL, Làm đẹp AI...)"
+            >
+              <ChevronDown className="w-3 h-3" />
+            </button>
+
+            {pasteMenuOpen && clipboardEdit && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setPasteMenuOpen(false)} />
+                <div className="mg-dropdown absolute right-0 bottom-full mb-1.5 w-60 rounded-xl bg-[#161B22] border border-[#364152] shadow-2xl z-50 p-2.5 space-y-2 text-xs text-[#E5E7EB]">
+                  <div className="font-bold text-[11px] text-[#F3F4F6]">
+                    Dán chọn lọc cho {selectedPhotoIds.length} ảnh
+                  </div>
+                  <div className="space-y-1.5 text-[11px]">
+                    {(
+                      [
+                        ['preset', 'Preset màu & Cường độ'],
+                        ['toneColor', 'Ánh sáng, Cân bằng trắng & Màu'],
+                        ['hslGrading', 'Bộ trộn màu HSL & Phân màu'],
+                        ['detail', 'Chi tiết, Độ nét & Vignette'],
+                        ['beauty', 'Làm đẹp chân dung AI'],
+                        ['enhance', 'Khử nhiễu & Phục hồi AI'],
+                      ] as Array<[keyof PasteCategories, string]>
+                    ).map(([k, lbl]) => (
+                      <label
+                        key={k}
+                        htmlFor={`paste-cat-${k}`}
+                        className="flex items-center gap-2 cursor-pointer hover:text-white"
+                      >
+                        <input
+                          id={`paste-cat-${k}`}
+                          name={`paste-cat-${k}`}
+                          type="checkbox"
+                          checked={pasteCats[k]}
+                          onChange={(e) =>
+                            setPasteCats((prev) => ({ ...prev, [k]: e.target.checked }))
+                          }
+                          className="rounded accent-[#3B82F6]"
+                        />
+                        <span>{lbl}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <button
+                    onClick={() => {
+                      pasteEditCategoriesToSelected(pasteCats);
+                      setPasteMenuOpen(false);
+                    }}
+                    className="mg-btn w-full py-1.5 rounded-lg bg-[#3B82F6] hover:bg-[#2563EB] text-white text-[11px] font-semibold"
+                  >
+                    Dán nhóm đã chọn
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
           <button
             disabled={selectedPhotoIds.length === 0}
             onClick={removeSelectedPhotos}
-            className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-red-500/15 text-[#6B7280] hover:text-red-400 disabled:opacity-35"
+            aria-label="Loại ảnh đang chọn"
+            className="mg-btn flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-red-500/15 text-[#6B7280] hover:text-red-400 disabled:opacity-35"
             title="Loại ảnh đang chọn khỏi danh sách review (không xóa file gốc trên máy)"
           >
             <Trash2 className="w-3 h-3" />
@@ -425,7 +535,9 @@ export const Filmstrip: React.FC = () => {
             const isSelected = selectedSet.has(photo.id);
             const edit = editsByPhoto[photo.id];
             const isAnalyzed = !!analysisByPhoto[photo.id] || !!autoDevelopByPhoto[photo.id];
-            const hasPreset = !!edit?.preset_id;
+            const isEdited = hasManualEdits(edit);
+            const isExported = !!exportedPhotoIds[photo.id];
+            const isExportFailed = !!failedExportPhotoIds[photo.id];
             const hasAI =
               !!edit &&
               (edit.beauty.enabled || edit.enhance.denoise > 0 || edit.enhance.face_restore > 0);
@@ -487,16 +599,16 @@ export const Filmstrip: React.FC = () => {
                     selectPhoto(photo.id, e.ctrlKey || e.metaKey, e.shiftKey);
                   }
                 }}
-                className={`absolute top-2 h-[72px] rounded-lg overflow-hidden cursor-pointer border-2 transition-colors bg-[#0D1117] ${
+                className={`absolute top-2 h-[72px] rounded-lg overflow-hidden cursor-pointer border-2 transition-all duration-150 bg-[#0D1117] ${
                   isDragOver
                     ? 'border-[#3B82F6] ring-2 ring-[#3B82F6]/40'
                     : isActive
-                    ? 'border-[#3B82F6] shadow-md z-10'
+                    ? 'border-[#3B82F6] shadow-[0_0_0_2px_rgba(59,130,246,0.3)] z-10'
                     : isSelected
                     ? 'border-[#60A5FA] ring-1 ring-[#60A5FA]/40'
                     : 'border-[#262E3D] hover:border-[#4B5563]'
                 } ${draggedId === photo.id ? 'opacity-45' : ''}`}
-                title={`${idx + 1}. ${photo.name}`}
+                title={`${idx + 1}. ${photo.name}${isEdited ? ' • Đã chỉnh sửa' : ''}${isAnalyzed || hasAI ? ' • Có AI' : ''}${isExported ? ' • Đã xuất' : ''}${isExportFailed ? ' • Xuất lỗi' : ''}`}
               >
                 <img
                   src={api.thumbUrl(photo.path, 180)}
@@ -508,9 +620,14 @@ export const Filmstrip: React.FC = () => {
                   className="w-full h-full object-cover pointer-events-none"
                 />
 
-                {/* Index & RAW Badge */}
+                {/* Index, Multi-select & RAW Badge */}
                 <div className="absolute top-1 left-1 flex items-center gap-0.5 pointer-events-none">
-                  <span className="px-1 py-[0.5px] rounded bg-black/55 text-white text-[9px] font-semibold">
+                  {selectedPhotoIds.length > 1 && isSelected && (
+                    <span className="w-3.5 h-3.5 rounded bg-[#3B82F6] text-white flex items-center justify-center shadow">
+                      <Check className="w-2.5 h-2.5" />
+                    </span>
+                  )}
+                  <span className="px-1 py-[0.5px] rounded bg-black/60 text-white text-[9px] font-semibold tabular-nums">
                     {idx + 1}
                   </span>
                   {photo.is_raw && (
@@ -520,24 +637,36 @@ export const Filmstrip: React.FC = () => {
                   )}
                 </div>
 
-                {/* Preset, AI Analysis & AI Local Badges */}
+                {/* Status Badges: Edited, AI, Exported, Failed (shape + icon + color) */}
                 <div className="absolute top-1 right-1 flex items-center gap-0.5 pointer-events-none">
-                  {isAnalyzed && (
+                  {isExportFailed && (
                     <span
-                      className="w-2.5 h-2.5 rounded-full bg-emerald-500 border border-white shadow"
-                      title="Đã phân tích & cân màu AI"
-                    />
+                      className="w-3.5 h-3.5 rounded-full bg-red-600 text-white flex items-center justify-center shadow"
+                      title="Xuất ảnh gặp lỗi"
+                    >
+                      <AlertTriangle className="w-2 h-2" />
+                    </span>
                   )}
-                  {hasPreset && (
+                  {isExported && !isExportFailed && (
                     <span
-                      className="w-2.5 h-2.5 rounded-full bg-[#2563EB] border border-white shadow"
-                      title={`Preset: ${edit.preset_name}`}
-                    />
+                      className="w-3.5 h-3.5 rounded-full bg-emerald-600 text-white flex items-center justify-center shadow"
+                      title="Đã xuất ảnh thành công"
+                    >
+                      <CheckCircle2 className="w-2.5 h-2.5" />
+                    </span>
                   )}
-                  {hasAI && (
+                  {isEdited && (
+                    <span
+                      className="w-3.5 h-3.5 rounded-full bg-[#2563EB] text-white flex items-center justify-center shadow"
+                      title={edit?.preset_name ? `Đã chỉnh • Preset: ${edit.preset_name}` : 'Đã chỉnh sửa'}
+                    >
+                      <Sliders className="w-2 h-2" />
+                    </span>
+                  )}
+                  {(isAnalyzed || hasAI) && (
                     <span
                       className="w-3.5 h-3.5 rounded-full bg-violet-600 text-white flex items-center justify-center shadow"
-                      title="Đã bật AI Local"
+                      title="Đã xử lý AI"
                     >
                       <Sparkles className="w-2 h-2" />
                     </span>

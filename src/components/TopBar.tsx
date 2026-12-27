@@ -1,12 +1,16 @@
 import React, { useRef, useState } from 'react';
 import {
+  Check,
   ChevronDown,
   Columns2,
+  Crop,
   Download,
   Folder,
   FolderOpen,
   ImagePlus,
+  Keyboard,
   Layers,
+  Loader2,
   PlusSquare,
   Redo2,
   ScanFace,
@@ -26,19 +30,25 @@ export const TopBar: React.FC = () => {
   const photoCount = useAppStore((s) => s.photos.length);
   const activePhotoId = useAppStore((s) => s.activePhotoId);
   const compareMode = useAppStore((s) => s.compareMode);
+  const cropMode = useAppStore((s) => s.cropMode);
   const showFaceBoxes = useAppStore((s) => s.showFaceBoxes);
   const manualFaceMode = useAppStore((s) => s.manualFaceMode);
   const gpuInfo = useAppStore((s) => s.gpuInfo);
-  const canUndo = useAppStore(
-    (s) => !!(s.activePhotoId && (s.undoStackByPhoto[s.activePhotoId]?.length ?? 0) > 0)
+  const saveStatus = useAppStore((s) => s.saveStatus);
+  const lastSavedAt = useAppStore((s) => s.lastSavedAt);
+  const undoCount = useAppStore((s) =>
+    s.activePhotoId ? s.undoStackByPhoto[s.activePhotoId]?.length ?? 0 : 0
   );
-  const canRedo = useAppStore(
-    (s) => !!(s.activePhotoId && (s.redoStackByPhoto[s.activePhotoId]?.length ?? 0) > 0)
+  const redoCount = useAppStore((s) =>
+    s.activePhotoId ? s.redoStackByPhoto[s.activePhotoId]?.length ?? 0 : 0
   );
+  const canUndo = undoCount > 0;
+  const canRedo = redoCount > 0;
 
   const setAlbum = useAppStore((s) => s.setAlbum);
   const addPhotos = useAppStore((s) => s.addPhotos);
   const setCompareMode = useAppStore((s) => s.setCompareMode);
+  const setCropMode = useAppStore((s) => s.setCropMode);
   const setShowFaceBoxes = useAppStore((s) => s.setShowFaceBoxes);
   const setManualFaceMode = useAppStore((s) => s.setManualFaceMode);
   const undoActiveEdit = useAppStore((s) => s.undoActiveEdit);
@@ -46,6 +56,7 @@ export const TopBar: React.FC = () => {
   const syncActiveToAlbum = useAppStore((s) => s.syncActiveToAlbum);
   const setExportModalOpen = useAppStore((s) => s.setExportModalOpen);
   const setSettingsModalOpen = useAppStore((s) => s.setSettingsModalOpen);
+  const setShortcutsModalOpen = useAppStore((s) => s.setShortcutsModalOpen);
   const showToast = useAppStore((s) => s.showToast);
 
   const [albumMenuOpen, setAlbumMenuOpen] = useState(false);
@@ -135,8 +146,8 @@ export const TopBar: React.FC = () => {
 
         <button
           onClick={handleOpenAlbum}
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1E2530] hover:bg-[#262F3D] border border-[#262E3D] text-[#E5E7EB] text-xs font-medium transition-colors whitespace-nowrap shrink-0"
-          title="Mở cả thư mục làm Album giống Lightroom"
+          className="mg-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1E2530] hover:bg-[#262F3D] border border-[#262E3D] text-[#E5E7EB] text-xs font-medium whitespace-nowrap shrink-0"
+          title="Mở cả thư mục ảnh làm Album để chỉnh sửa hàng loạt"
         >
           <FolderOpen className="w-3.5 h-3.5 text-[#60A5FA] shrink-0" />
           <span className="hidden xl:inline">Mở thư mục</span>
@@ -145,11 +156,11 @@ export const TopBar: React.FC = () => {
 
         <button
           onClick={handlePickPhotosDirect}
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1E2530] hover:bg-[#262F3D] border border-[#262E3D] text-[#E5E7EB] text-xs font-medium transition-colors whitespace-nowrap shrink-0"
-          title="Chọn trực tiếp một hoặc nhiều ảnh lẻ"
+          className="mg-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1E2530] hover:bg-[#262F3D] border border-[#262E3D] text-[#E5E7EB] text-xs font-medium whitespace-nowrap shrink-0"
+          title="Chọn thêm một hoặc nhiều ảnh lẻ (JPEG, PNG, RAW)"
         >
           <ImagePlus className="w-3.5 h-3.5 text-[#60A5FA] shrink-0" />
-          <span className="hidden 2xl:inline">Tải ảnh lên</span>
+          <span className="hidden 2xl:inline">Thêm ảnh</span>
           <span className="2xl:hidden">Ảnh</span>
         </button>
 
@@ -158,7 +169,8 @@ export const TopBar: React.FC = () => {
           <div className="relative min-w-0 shrink">
             <button
               onClick={() => setAlbumMenuOpen((v) => !v)}
-              className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-[#0D1117] hover:bg-[#1E2530] border border-[#262E3D] text-xs text-[#F3F4F6] max-w-[140px] xl:max-w-[190px] whitespace-nowrap"
+              aria-expanded={albumMenuOpen}
+              className="mg-btn flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-[#0D1117] hover:bg-[#1E2530] border border-[#262E3D] text-xs text-[#F3F4F6] max-w-[132px] xl:max-w-[180px] whitespace-nowrap"
               title={albumFolder || albumName}
             >
               <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
@@ -175,7 +187,7 @@ export const TopBar: React.FC = () => {
                   className="fixed inset-0 z-40"
                   onClick={() => setAlbumMenuOpen(false)}
                 />
-                <div className="absolute left-0 top-full mt-1.5 w-72 bg-[#161B22] rounded-xl border border-[#364152] shadow-2xl z-50 p-2 space-y-2 text-xs">
+                <div className="mg-dropdown absolute left-0 top-full mt-1.5 w-72 bg-[#161B22] rounded-xl border border-[#364152] shadow-2xl z-50 p-2 space-y-2 text-xs">
                   {subAlbums.length > 0 && (
                     <div className="space-y-1">
                       <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#6B7280]">
@@ -234,15 +246,15 @@ export const TopBar: React.FC = () => {
         )}
       </div>
 
-      {/* Center: Quick Viewport Toggles + Undo/Redo (zero wrapping across 1280px..1920px) */}
+      {/* Center: History + Compare + Crop + Face AI + Sync (zero wrapping across 1280px..1920px) */}
       <div className="flex items-center gap-1 shrink-0">
-        <div className="flex items-center rounded-lg border border-[#262E3D] bg-[#0D1117] overflow-hidden mr-0.5 shrink-0">
+        <div className="flex items-center rounded-lg border border-[#262E3D] bg-[#0D1117] overflow-hidden shrink-0">
           <button
             disabled={!canUndo}
             onClick={undoActiveEdit}
             aria-label="Hoàn tác"
-            className="p-1.5 hover:bg-[#1E2530] text-[#D1D5DB] disabled:opacity-30 transition-colors"
-            title="Hoàn tác (Ctrl+Z)"
+            className="mg-btn p-1.5 hover:bg-[#1E2530] text-[#D1D5DB] disabled:opacity-30"
+            title={canUndo ? `Hoàn tác bước vừa rồi (${undoCount} bước • Ctrl+Z)` : 'Chưa có thao tác để hoàn tác (Ctrl+Z)'}
           >
             <Undo2 className="w-3.5 h-3.5" />
           </button>
@@ -251,36 +263,57 @@ export const TopBar: React.FC = () => {
             disabled={!canRedo}
             onClick={redoActiveEdit}
             aria-label="Làm lại"
-            className="p-1.5 hover:bg-[#1E2530] text-[#D1D5DB] disabled:opacity-30 transition-colors"
-            title="Làm lại (Ctrl+Y)"
+            className="mg-btn p-1.5 hover:bg-[#1E2530] text-[#D1D5DB] disabled:opacity-30"
+            title={canRedo ? `Làm lại (${redoCount} bước • Ctrl+Y)` : 'Không có bước để làm lại (Ctrl+Y)'}
           >
             <Redo2 className="w-3.5 h-3.5" />
           </button>
         </div>
 
+        <div className="h-4 w-px bg-[#262E3D] mx-0.5 shrink-0" />
+
         <button
           disabled={!activePhotoId}
+          aria-pressed={compareMode}
           onClick={() => setCompareMode(!compareMode)}
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-35 ${
+          className={`mg-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-35 ${
             compareMode
               ? 'bg-[#3B82F6] text-white shadow-sm'
               : 'bg-[#1E2530] hover:bg-[#262F3D] text-[#D1D5DB] border border-[#262E3D]'
           }`}
-          title="Kéo thanh so sánh Trước / Sau"
+          title="So sánh ảnh gốc và ảnh đã chỉnh bằng thanh kéo (Phím \ hoặc B)"
         >
           <Columns2 className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden xl:inline">Trước / Sau</span>
+          <span className="hidden xl:inline">So sánh</span>
         </button>
 
         <button
           disabled={!activePhotoId}
+          aria-pressed={cropMode}
+          onClick={() => setCropMode(!cropMode)}
+          className={`mg-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-35 ${
+            cropMode
+              ? 'bg-[#3B82F6] text-white shadow-sm'
+              : 'bg-[#1E2530] hover:bg-[#262F3D] text-[#D1D5DB] border border-[#262E3D]'
+          }`}
+          title="Cắt tỉ lệ khung hình và xoay ảnh với lưới bố cục (Phím C)"
+        >
+          <Crop className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden xl:inline">Cắt</span>
+        </button>
+
+        <div className="h-4 w-px bg-[#262E3D] mx-0.5 shrink-0" />
+
+        <button
+          disabled={!activePhotoId}
+          aria-pressed={showFaceBoxes && !manualFaceMode}
           onClick={() => setShowFaceBoxes(!showFaceBoxes)}
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-35 ${
+          className={`mg-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-35 ${
             showFaceBoxes && !manualFaceMode
               ? 'bg-[#3B82F6] text-white shadow-sm'
               : 'bg-[#1E2530] hover:bg-[#262F3D] text-[#D1D5DB] border border-[#262E3D]'
           }`}
-          title="Hiển thị khung nhận diện khuôn mặt AI"
+          title="Hiển thị khung nhận diện khuôn mặt để chọn mặt cần làm đẹp AI"
         >
           <ScanFace className="w-3.5 h-3.5 shrink-0" />
           <span className="hidden 2xl:inline">Khuôn mặt</span>
@@ -288,13 +321,14 @@ export const TopBar: React.FC = () => {
 
         <button
           disabled={!activePhotoId}
+          aria-pressed={manualFaceMode}
           onClick={() => setManualFaceMode(!manualFaceMode)}
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-35 ${
+          className={`mg-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-35 ${
             manualFaceMode
               ? 'bg-emerald-600 text-white shadow-sm'
               : 'bg-[#1E2530] hover:bg-[#262F3D] text-[#D1D5DB] border border-[#262E3D]'
           }`}
-          title="Kéo chuột khoanh vùng khuôn mặt thủ công"
+          title="Kéo chuột khoanh thêm khuôn mặt thủ công khi AI bỏ sót"
         >
           <PlusSquare className="w-3.5 h-3.5 shrink-0" />
           <span className="hidden 2xl:inline">Khoanh mặt</span>
@@ -303,16 +337,35 @@ export const TopBar: React.FC = () => {
         <button
           disabled={photoCount === 0 || !activePhotoId}
           onClick={syncActiveToAlbum}
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#1E3A5F]/60 hover:bg-[#1E3A5F] text-[#93C5FD] border border-[#3B82F6]/30 transition-colors whitespace-nowrap shrink-0 disabled:opacity-35"
-          title="Áp đồng loạt Preset màu & thông số AI của ảnh hiện tại cho toàn bộ album"
+          className="mg-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#1E3A5F]/60 hover:bg-[#1E3A5F] text-[#93C5FD] border border-[#3B82F6]/30 whitespace-nowrap shrink-0 disabled:opacity-35"
+          title="Áp đồng loạt màu sắc và thông số AI của ảnh hiện tại cho toàn bộ album"
         >
           <Layers className="w-3.5 h-3.5 shrink-0" />
           <span className="hidden xl:inline">Áp cả Album</span>
         </button>
       </div>
 
-      {/* Right: GPU badge, Settings & Batch Export */}
+      {/* Right: Auto-save status, GPU badge, Shortcuts, Settings & Export */}
       <div className="flex items-center gap-1.5 shrink-0">
+        {photoCount > 0 && lastSavedAt && (
+          <span
+            className="hidden 2xl:inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10.5px] text-[#9CA3AF] whitespace-nowrap"
+            title="Mọi chỉnh sửa đều tự động lưu vào cơ sở dữ liệu cục bộ (không làm thay đổi ảnh gốc)"
+          >
+            {saveStatus === 'saving' ? (
+              <>
+                <Loader2 className="w-3 h-3 animate-spin text-[#60A5FA]" />
+                Đang lưu...
+              </>
+            ) : (
+              <>
+                <Check className="w-3 h-3 text-emerald-400" />
+                Đã lưu
+              </>
+            )}
+          </span>
+        )}
+
         {gpuInfo && (
           <span
             className={`hidden 2xl:inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium border whitespace-nowrap ${
@@ -332,9 +385,19 @@ export const TopBar: React.FC = () => {
         )}
 
         <button
+          onClick={() => setShortcutsModalOpen(true)}
+          aria-label="Phím tắt"
+          className="mg-btn p-1.5 rounded-lg bg-[#1E2530] hover:bg-[#262F3D] text-[#9CA3AF] hover:text-[#F3F4F6] border border-[#262E3D] shrink-0"
+          title="Xem danh sách phím tắt chỉnh sửa nhanh"
+        >
+          <Keyboard className="w-3.5 h-3.5" />
+        </button>
+
+        <button
           onClick={() => setSettingsModalOpen(true)}
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1E2530] hover:bg-[#262F3D] text-[#D1D5DB] border border-[#262E3D] text-xs font-medium transition-colors whitespace-nowrap shrink-0"
-          title="Cài đặt ứng dụng & chọn mô hình AI Local"
+          aria-label="Cài đặt"
+          className="mg-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1E2530] hover:bg-[#262F3D] text-[#D1D5DB] border border-[#262E3D] text-xs font-medium whitespace-nowrap shrink-0"
+          title="Cài đặt giao diện, không gian làm việc và mô hình AI cục bộ"
         >
           <Settings className="w-3.5 h-3.5 shrink-0" />
           <span className="hidden xl:inline">Cài đặt</span>
@@ -343,10 +406,11 @@ export const TopBar: React.FC = () => {
         <button
           disabled={photoCount === 0}
           onClick={() => setExportModalOpen(true)}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0 disabled:opacity-35"
+          className="mg-btn flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs font-semibold shadow-sm whitespace-nowrap shrink-0 disabled:opacity-35"
+          title="Xuất ảnh chất lượng cao ra thư mục riêng mà không ghi đè ảnh gốc"
         >
           <Download className="w-3.5 h-3.5 shrink-0" />
-          <span>Xuất hàng loạt</span>
+          <span>Xuất ảnh</span>
         </button>
       </div>
     </header>

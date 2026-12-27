@@ -28,6 +28,7 @@ export const ImageViewport: React.FC = () => {
   const photos = useAppStore((s) => s.photos);
   const activePhotoId = useAppStore((s) => s.activePhotoId);
   const activeEdit = useAppStore((s) => activePhotoId ? s.editsByPhoto[activePhotoId] || EMPTY_EDIT : EMPTY_EDIT);
+  const previewPreset = useAppStore((s) => s.previewPreset);
   const compareMode = useAppStore((s) => s.compareMode);
   const showFaceBoxes = useAppStore((s) => s.showFaceBoxes);
   const manualFaceMode = useAppStore((s) => s.manualFaceMode);
@@ -42,6 +43,7 @@ export const ImageViewport: React.FC = () => {
   const setDetectedFaces = useAppStore((s) => s.setDetectedFaces);
   const setHistogram = useAppStore((s) => s.setHistogram);
   const updateActiveAdjust = useAppStore((s) => s.updateActiveAdjust);
+  const setCompareMode = useAppStore((s) => s.setCompareMode);
   const setCropMode = useAppStore((s) => s.setCropMode);
   const setManualFaceMode = useAppStore((s) => s.setManualFaceMode);
   const addManualFace = useAppStore((s) => s.addManualFace);
@@ -60,6 +62,7 @@ export const ImageViewport: React.FC = () => {
   const activePhoto = photos.find((p) => p.id === activePhotoId) || null;
 
   const [baseImgUrl, setBaseImgUrl] = useState<string | null>(null);
+  const [imageLoading, setImageLoading] = useState(false);
   const [textureVersion, setTextureVersion] = useState(0);
   const [aiBusy, setAiBusy] = useState(false);
   const [gpuMs, setGpuMs] = useState(0);
@@ -69,6 +72,11 @@ export const ImageViewport: React.FC = () => {
   const [holdOriginal, setHoldOriginal] = useState(false);
   const [splitPct, setSplitPct] = useState(50);
   const [draftFace, setDraftFace] = useState<FaceBox | null>(null);
+  const [cropGuide, setCropGuide] = useState<'thirds' | 'diagonal' | 'none'>('thirds');
+  const zoomRef = useRef(1);
+  const panRef = useRef({ x: 0, y: 0 });
+  zoomRef.current = zoom;
+  panRef.current = pan;
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pixiHostRef = useRef<HTMLDivElement>(null);
@@ -149,24 +157,49 @@ export const ImageViewport: React.FC = () => {
     glEngineRef.current.upload3DLUT(lut ? lut.rgbaData : null, lut ? lut.size : 0);
   }, [activeLutId, customLUTs, textureVersion]);
 
-  // Reset zoom/pan on photo switch
+  // Reset zoom/pan on photo switch when autoFitOnPhotoChange is enabled
   useEffect(() => {
-    setZoom(1);
-    setPan({ x: 0, y: 0 });
+    if (readSynchronousPreferences().autoFitOnPhotoChange) {
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+    }
   }, [activePhotoId]);
 
   useEffect(() => {
     if (zoom <= 1) setPan({ x: 0, y: 0 });
   }, [zoom]);
 
-  // Hold Spacebar to view original
+  // Viewport Keyboard Shortcuts: Space (hold original), \ or B (compare), C (crop), 0 (fit)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+      const state = useAppStore.getState();
+      if (!state.activePhotoId || state.exportModalOpen || state.settingsModalOpen || state.shortcutsModalOpen) return;
+
       if (e.code === 'Space' && !e.repeat) {
-        const tag = (e.target as HTMLElement)?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
         e.preventDefault();
         setHoldOriginal(true);
+        return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (e.key === '\\' || e.key.toLowerCase() === 'b') {
+          e.preventDefault();
+          setCompareMode(!state.compareMode);
+          return;
+        }
+        if (e.key.toLowerCase() === 'c') {
+          e.preventDefault();
+          setCropMode(!state.cropMode);
+          return;
+        }
+        if (e.key === '0') {
+          e.preventDefault();
+          setZoom(1);
+          setPan({ x: 0, y: 0 });
+          return;
+        }
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -178,21 +211,32 @@ export const ImageViewport: React.FC = () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, []);
+  }, [setCompareMode, setCropMode]);
 
-  // Native non-passive wheel listener for smooth Ctrl + Scroll Zoom
+  // Native non-passive wheel listener for smooth Ctrl + Scroll Zoom toward Mouse Cursor
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
+      const prevZoom = zoomRef.current;
       const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-      setZoom((prev) => {
-        const next = Math.max(0.5, Math.min(5, +(prev * factor).toFixed(3)));
-        if (next <= 1) setPan({ x: 0, y: 0 });
-        return next;
-      });
+      const nextZoom = Math.max(0.5, Math.min(5, +(prevZoom * factor).toFixed(3)));
+      if (nextZoom <= 1) {
+        setZoom(nextZoom);
+        setPan({ x: 0, y: 0 });
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      const cx = e.clientX - (rect.left + rect.width / 2);
+      const cy = e.clientY - (rect.top + rect.height / 2);
+      const ratio = nextZoom / prevZoom;
+      const curPan = panRef.current;
+      const nextPanX = cx - (cx - curPan.x) * ratio;
+      const nextPanY = cy - (cy - curPan.y) * ratio;
+      setZoom(nextZoom);
+      setPan({ x: nextPanX, y: nextPanY });
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
@@ -302,12 +346,17 @@ export const ImageViewport: React.FC = () => {
   useEffect(() => {
     if (!baseImgUrl) return;
     let cancelled = false;
+    setImageLoading(true);
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
       if (cancelled || !glEngineRef.current) return;
       glEngineRef.current.uploadImage(img);
       setTextureVersion((v) => v + 1);
+      setImageLoading(false);
+    };
+    img.onerror = () => {
+      if (!cancelled) setImageLoading(false);
     };
     img.src = baseImgUrl;
     return () => {
@@ -320,9 +369,12 @@ export const ImageViewport: React.FC = () => {
     if (!glEngineRef.current || textureVersion === 0) return;
     const raf = requestAnimationFrame(() => {
       if (!glEngineRef.current) return;
+      const isHoverPreview = !!(previewPreset?.params && !holdOriginal);
+      const effectiveXmp = isHoverPreview ? previewPreset!.params! : activeEdit.xmp;
+      const effectiveAmount = holdOriginal ? 0 : isHoverPreview ? 100 : activeEdit.adjust.preset_amount;
       const ms = glEngineRef.current.render(
-        activeEdit.xmp,
-        holdOriginal ? 0 : activeEdit.adjust.preset_amount,
+        effectiveXmp,
+        effectiveAmount,
         activeLutId ? lutStrength : 0
       );
       setGpuMs(ms);
@@ -345,6 +397,7 @@ export const ImageViewport: React.FC = () => {
   }, [
     activeEdit.xmp,
     activeEdit.adjust.preset_amount,
+    previewPreset,
     activeLutId,
     lutStrength,
     holdOriginal,
@@ -633,9 +686,31 @@ export const ImageViewport: React.FC = () => {
               {opt.label}
             </button>
           ))}
+          <div className="h-4 w-px bg-[#364152]" />
+          <div className="flex items-center gap-0.5 bg-[#0D1117] p-0.5 rounded-md border border-[#262E3D]">
+            {(
+              [
+                ['thirds', 'Lưới 1/3'],
+                ['diagonal', 'Chéo'],
+                ['none', 'Tắt lưới'],
+              ] as const
+            ).map(([gKey, gLabel]) => (
+              <button
+                key={gKey}
+                onClick={() => setCropGuide(gKey)}
+                className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium transition-colors ${
+                  cropGuide === gKey
+                    ? 'bg-[#1E2530] text-[#F3F4F6]'
+                    : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                }`}
+              >
+                {gLabel}
+              </button>
+            ))}
+          </div>
           <button
             onClick={() => setCropMode(false)}
-            className="ml-1 px-2.5 py-1 rounded-md bg-[#3B82F6] hover:bg-[#2563EB] text-white font-medium"
+            className="mg-btn ml-1 px-2.5 py-1 rounded-md bg-[#3B82F6] hover:bg-[#2563EB] text-white font-medium"
           >
             Xong
           </button>
@@ -644,8 +719,23 @@ export const ImageViewport: React.FC = () => {
 
       {/* Hold-Space Original Indicator */}
       {holdOriginal && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 px-3 py-1 rounded-full bg-black/75 text-white text-xs font-semibold pointer-events-none">
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 px-3 py-1 rounded-full bg-black/80 border border-white/15 text-white text-xs font-semibold pointer-events-none shadow-lg">
           Đang xem Ảnh gốc (thả phím Space để quay lại)
+        </div>
+      )}
+
+      {/* Live Hover Preset Preview Pill (non-destructive) */}
+      {previewPreset && !holdOriginal && (
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 px-3 py-1 rounded-full bg-[#1E3A5F]/95 border border-[#3B82F6]/50 text-[#DBEAFE] text-xs font-semibold pointer-events-none shadow-lg">
+          Xem trước: {previewPreset.name}
+        </div>
+      )}
+
+      {/* Subtle Photo Loading Feedback */}
+      {imageLoading && !aiBusy && (
+        <div className="absolute top-3 right-3 z-30 px-2.5 py-1 rounded-lg bg-[#161B22]/90 border border-[#262E3D] text-[#D1D5DB] text-[11px] font-medium flex items-center gap-1.5 pointer-events-none shadow-md">
+          <Loader2 className="w-3 h-3 animate-spin text-[#60A5FA]" />
+          Đang tải ảnh...
         </div>
       )}
 
@@ -672,8 +762,35 @@ export const ImageViewport: React.FC = () => {
           {/* PixiJS v8 GPU Overlay Host (Crop Rule-of-Thirds Vector Grid) */}
           <div
             ref={pixiHostRef}
-            className={`absolute inset-0 pointer-events-none ${cropMode ? 'opacity-100' : 'opacity-0'}`}
+            className={`absolute inset-0 pointer-events-none ${cropMode && cropGuide === 'thirds' ? 'opacity-100' : 'opacity-0'}`}
           />
+
+          {/* Crisp SVG Composition Guide Overlay during Crop Mode */}
+          {cropMode && cropGuide !== 'none' && (
+            <svg
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              className="absolute inset-0 w-full h-full pointer-events-none z-10"
+              aria-hidden="true"
+            >
+              {cropGuide === 'thirds' ? (
+                <>
+                  <line x1="33.33" y1="0" x2="33.33" y2="100" stroke="rgba(255,255,255,0.45)" strokeWidth="0.35" />
+                  <line x1="66.66" y1="0" x2="66.66" y2="100" stroke="rgba(255,255,255,0.45)" strokeWidth="0.35" />
+                  <line x1="0" y1="33.33" x2="100" y2="33.33" stroke="rgba(255,255,255,0.45)" strokeWidth="0.35" />
+                  <line x1="0" y1="66.66" x2="100" y2="66.66" stroke="rgba(255,255,255,0.45)" strokeWidth="0.35" />
+                </>
+              ) : (
+                <>
+                  <line x1="0" y1="0" x2="100" y2="100" stroke="rgba(255,255,255,0.45)" strokeWidth="0.35" />
+                  <line x1="100" y1="0" x2="0" y2="100" stroke="rgba(255,255,255,0.45)" strokeWidth="0.35" />
+                  <line x1="50" y1="0" x2="50" y2="100" stroke="rgba(255,255,255,0.25)" strokeWidth="0.3" strokeDasharray="2 2" />
+                  <line x1="0" y1="50" x2="100" y2="50" stroke="rgba(255,255,255,0.25)" strokeWidth="0.3" strokeDasharray="2 2" />
+                </>
+              )}
+              <rect x="0.2" y="0.2" width="99.6" height="99.6" fill="none" stroke="rgba(255,255,255,0.65)" strokeWidth="0.45" />
+            </svg>
+          )}
 
           {/* Before/After Comparison Overlay */}
           {compareMode && !holdOriginal && (
@@ -832,18 +949,29 @@ export const ImageViewport: React.FC = () => {
           <button
             onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))}
             aria-label="Thu nhỏ"
-            className="p-1 rounded hover:bg-[#262F3D] text-[#D1D5DB]"
+            className="mg-btn p-1 rounded hover:bg-[#262F3D] text-[#D1D5DB]"
             title="Thu nhỏ"
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
-          <span className="text-[11px] font-medium w-10 text-center text-[#F3F4F6] tabular-nums">
+          <button
+            onClick={() => {
+              if (Math.abs(zoom - 1) < 0.05) {
+                setZoom(2);
+              } else {
+                setZoom(1);
+                setPan({ x: 0, y: 0 });
+              }
+            }}
+            className="mg-btn text-[11px] font-medium px-1.5 py-0.5 rounded hover:bg-[#262F3D] text-[#F3F4F6] tabular-nums min-w-[44px] text-center"
+            title="Bấm để chuyển nhanh giữa Vừa khung (100%) và Phóng to 200%"
+          >
             {Math.round(zoom * 100)}%
-          </span>
+          </button>
           <button
             onClick={() => setZoom((z) => Math.min(5, +(z + 0.25).toFixed(2)))}
             aria-label="Phóng to"
-            className="p-1 rounded hover:bg-[#262F3D] text-[#D1D5DB]"
+            className="mg-btn p-1 rounded hover:bg-[#262F3D] text-[#D1D5DB]"
             title="Phóng to"
           >
             <ZoomIn className="w-3.5 h-3.5" />
@@ -854,8 +982,8 @@ export const ImageViewport: React.FC = () => {
               setPan({ x: 0, y: 0 });
             }}
             aria-label="Vừa khung"
-            className="p-1 rounded hover:bg-[#262F3D] text-[#D1D5DB]"
-            title="Vừa khung (100%)"
+            className="mg-btn p-1 rounded hover:bg-[#262F3D] text-[#D1D5DB]"
+            title="Vừa khung hình (Phím 0)"
           >
             <Maximize2 className="w-3.5 h-3.5" />
           </button>

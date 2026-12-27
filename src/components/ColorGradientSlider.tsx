@@ -14,6 +14,8 @@ export interface ColorGradientSliderProps {
   showCenterTick?: boolean;
   /** Default value used when double-clicking the label */
   defaultValue?: number;
+  /** Optional contextual Vietnamese tooltip */
+  tooltip?: string;
   disabled?: boolean;
   onChange: (val: number) => void;
   onReset?: () => void;
@@ -50,6 +52,7 @@ export const ColorGradientSlider: React.FC<ColorGradientSliderProps> = ({
   gradient,
   showCenterTick,
   defaultValue = 0,
+  tooltip,
   disabled = false,
   onChange,
   onReset,
@@ -123,7 +126,7 @@ export const ColorGradientSlider: React.FC<ColorGradientSliderProps> = ({
           className={`font-medium cursor-pointer select-none flex items-center gap-1.5 truncate transition-colors ${
             isModified ? 'text-[#F3F4F6]' : 'text-[#9CA3AF] hover:text-[#E5E7EB]'
           }`}
-          title="Nhấp đúp để đặt về mặc định"
+          title={tooltip ? `${tooltip} (Nhấp đúp để đặt lại)` : 'Nhấp đúp để đặt về mặc định'}
         >
           {dotColor && (
             <span
@@ -132,6 +135,12 @@ export const ColorGradientSlider: React.FC<ColorGradientSliderProps> = ({
             />
           )}
           <span className="truncate">{label}</span>
+          {isModified && (
+            <span
+              className="w-1.5 h-1.5 rounded-full bg-[#3B82F6] shrink-0"
+              aria-hidden="true"
+            />
+          )}
         </label>
 
         <div className="flex items-center shrink-0">

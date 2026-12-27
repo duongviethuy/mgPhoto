@@ -22,6 +22,22 @@
   --overlay-bg: rgb(8 12 18 / 68%);
   --viewer-bg: #12161d;
   --ui-scale: 1;
+
+  /* Motion Design System */
+  --ease-studio: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-btn: 120ms;
+  --dur-tooltip: 150ms;
+  --dur-dropdown: 175ms;
+  --dur-modal: 200ms;
+  --dur-panel: 220ms;
+  --dur-toast: 200ms;
+  --dur-image: 120ms;
+
+  /* Typography & Radii */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
 }
 
 :root[data-theme='light'] {
@@ -197,4 +213,105 @@ input[type='range'].color-gradient-range:hover + div {
 
 ::-webkit-scrollbar-thumb:hover {
   background: #425066;
+}
+
+/* ================= MOTION DESIGN SYSTEM ================= */
+@keyframes mgFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes mgModalIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mgDropdownIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mgToastIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+@keyframes mgShimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.mg-btn {
+  transition:
+    transform var(--dur-btn) var(--ease-studio),
+    background-color var(--dur-btn) var(--ease-studio),
+    border-color var(--dur-btn) var(--ease-studio),
+    color var(--dur-btn) var(--ease-studio),
+    opacity var(--dur-btn) var(--ease-studio);
+}
+
+.mg-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.mg-btn:focus-visible,
+button:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+input[type='range']:focus-visible {
+  outline: none;
+}
+
+.mg-modal-backdrop {
+  animation: mgFadeIn var(--dur-modal) var(--ease-studio) both;
+}
+
+.mg-modal-panel {
+  animation: mgModalIn var(--dur-modal) var(--ease-studio) both;
+}
+
+.mg-dropdown {
+  animation: mgDropdownIn var(--dur-dropdown) var(--ease-studio) both;
+  transform-origin: top center;
+}
+
+.mg-toast {
+  animation: mgToastIn var(--dur-toast) var(--ease-studio) both;
+}
+
+.mg-panel-fade {
+  animation: mgFadeIn var(--dur-panel) var(--ease-studio) both;
+}
+
+.mg-skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--panel-elevated) 25%,
+    var(--surface-hover) 50%,
+    var(--panel-elevated) 75%
+  );
+  background-size: 200% 100%;
+  animation: mgShimmer 1.4s ease-in-out infinite;
 }
