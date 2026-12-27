@@ -209,6 +209,7 @@ export const ExportModal: React.FC = () => {
             adjust: ed.adjust,
             beauty: ed.beauty,
             enhance: ed.enhance,
+            masks: ed.masks || [],
           };
         }),
         output_dir: dest,

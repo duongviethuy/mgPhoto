@@ -64,7 +64,11 @@ export async function loadAllPhotoEditsForAlbum(
     const rows = await catalogDb.photoEdits.bulkGet(photoIds);
     for (const row of rows) {
       if (row && row.photoId && row.edit) {
-        map[row.photoId] = row.edit;
+        // Backward-compatible migration: ensure masks array exists on older saved edits
+        map[row.photoId] = {
+          ...row.edit,
+          masks: Array.isArray(row.edit.masks) ? row.edit.masks : [],
+        };
       }
     }
   } catch {

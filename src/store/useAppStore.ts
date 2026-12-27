@@ -20,13 +20,20 @@ import {
   AutoDevelopProgressEvent,
   BeautyState,
   ComboPreset,
+  cloneMask,
   cloneXMP,
   createDefaultEdit,
+  createDefaultMaskAdjustments,
+  createDefaultMaskGeometry,
   createDefaultXMP,
   EnhanceState,
   ExportProgressEvent,
   FaceBox,
   GPUInfo,
+  LocalMask,
+  MaskAdjustments,
+  MaskGeometry,
+  MaskType,
   ModelProgressEvent,
   PhotoAnalysisResult,
   PhotoEditState,
@@ -44,6 +51,7 @@ export interface PasteCategories {
   detail: boolean;
   beauty: boolean;
   enhance: boolean;
+  masks: boolean;
 }
 
 export const DEFAULT_PASTE_CATEGORIES: PasteCategories = {
@@ -53,6 +61,7 @@ export const DEFAULT_PASTE_CATEGORIES: PasteCategories = {
   detail: true,
   beauty: true,
   enhance: true,
+  masks: true,
 };
 
 const FAV_PRESETS_KEY = 'mgphoto.favoritePresets.v1';
@@ -117,6 +126,9 @@ interface AppStore {
   showFaceBoxes: boolean;
   manualFaceMode: boolean;
   cropMode: boolean;
+  activeMaskTool: MaskType | null;
+  selectedMaskId: string | null;
+  showMaskOverlay: boolean;
   detectedFaces: FaceBox[];
   renderElapsedMs: number;
   histogram: HistogramData | null;
@@ -198,6 +210,16 @@ interface AppStore {
   removeOrExcludeFace: (box: FaceBox) => void;
   resetManualFaces: () => void;
   setCropMode: (v: boolean) => void;
+  setActiveMaskTool: (tool: MaskType | null) => void;
+  setSelectedMaskId: (id: string | null) => void;
+  setShowMaskOverlay: (v: boolean) => void;
+  pushActiveUndoSnapshot: () => void;
+  addLocalMask: (type: MaskType, geometry?: Partial<MaskGeometry>) => LocalMask | null;
+  updateLocalMask: (maskId: string, patch: Partial<Omit<LocalMask, 'id' | 'geometry' | 'adjustments'>>, pushUndo?: boolean) => void;
+  updateLocalMaskGeometry: (maskId: string, patch: Partial<MaskGeometry>, pushUndo?: boolean) => void;
+  updateLocalMaskAdjustments: (maskId: string, patch: Partial<MaskAdjustments>, pushUndo?: boolean) => void;
+  duplicateLocalMask: (maskId: string) => void;
+  deleteLocalMask: (maskId: string) => void;
   setDetectedFaces: (faces: FaceBox[], elapsedMs: number) => void;
   setHistogram: (h: HistogramData | null) => void;
   setCustomLUTs: (luts: ParsedCubeLUT[]) => void;
@@ -227,6 +249,7 @@ function cloneEdit(edit: PhotoEditState): PhotoEditState {
       unselected_faces: [...(edit.beauty.unselected_faces || [])],
     },
     enhance: { ...edit.enhance },
+    masks: (edit.masks || []).map(cloneMask),
   };
 }
 
@@ -270,6 +293,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
   showFaceBoxes: false,
   manualFaceMode: false,
   cropMode: false,
+  activeMaskTool: null,
+  selectedMaskId: null,
+  showMaskOverlay: true,
   detectedFaces: [],
   renderElapsedMs: 0,
   histogram: null,
@@ -391,7 +417,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       });
       return;
     }
-    set({ activePhotoId: id, selectedPhotoIds: [id], detectedFaces: [] });
+    set({ activePhotoId: id, selectedPhotoIds: [id], detectedFaces: [], selectedMaskId: null, activeMaskTool: null });
   },
 
   setSelectedPhotoIds: (ids, activeId) => {
@@ -467,7 +493,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
           unselected_faces: existing.beauty.unselected_faces || [],
         },
         enhance: { ...src.enhance },
+        masks: (src.masks || []).map(cloneMask),
       };
+      void savePhotoEditToDB(id, next[id]);
     }
     set({ editsByPhoto: next });
     get().showToast(`Đã đồng bộ chỉnh sửa cho ${selectedPhotoIds.length} ảnh đang chọn!`);
@@ -583,6 +611,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         unselected_faces: current.beauty.unselected_faces || [],
       },
       enhance: { ...combo.enhance },
+      masks: current.masks || [],
     };
     set({ editsByPhoto: { ...editsByPhoto, [activePhotoId]: applied } });
   },
@@ -606,6 +635,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           unselected_faces: cur.beauty.unselected_faces || [],
         },
         enhance: { ...combo.enhance },
+        masks: cur.masks || [],
       };
     }
     set({ editsByPhoto: next });
@@ -685,6 +715,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
         editsByPhoto: { ...s.editsByPhoto, [activePhotoId]: def },
         preAiXmpByPhoto: nextPre,
         autoDevelopByPhoto: nextRep,
+        selectedMaskId: null,
+        activeMaskTool: null,
         undoStackByPhoto: { ...s.undoStackByPhoto, [activePhotoId]: [...prevStack, prev] },
         redoStackByPhoto: { ...s.redoStackByPhoto, [activePhotoId]: [] },
       };
@@ -904,7 +936,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
           unselected_faces: existing.beauty.unselected_faces || [],
         },
         enhance: { ...src.enhance },
+        masks: (src.masks || []).map(cloneMask),
       };
+      void savePhotoEditToDB(p.id, next[p.id]);
     }
     set({ editsByPhoto: next });
     get().showToast(`Đã đồng bộ toàn bộ cài đặt màu & AI cho ${photos.length} ảnh!`);
@@ -942,7 +976,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
           unselected_faces: existing.beauty.unselected_faces || [],
         },
         enhance: { ...clipboardEdit.enhance },
+        masks: (clipboardEdit.masks || []).map(cloneMask),
       };
+      void savePhotoEditToDB(id, next[id]);
     }
     set({ editsByPhoto: next });
     get().showToast(`Đã dán cài đặt cho ${selectedPhotoIds.length} ảnh đã chọn.`, 'success');
@@ -1027,6 +1063,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
       }
       if (categories.enhance) {
         existing.enhance = { ...clipboardEdit.enhance };
+      }
+      if (categories.masks) {
+        existing.masks = (clipboardEdit.masks || []).map(cloneMask);
       }
       next[id] = existing;
       void savePhotoEditToDB(id, existing);
@@ -1154,7 +1193,191 @@ export const useAppStore = create<AppStore>((set, get) => ({
     get().showToast('Đã đặt lại nhận diện khuôn mặt về tự động.');
   },
 
-  setCropMode: (v) => set((s) => ({ cropMode: v, manualFaceMode: v ? false : s.manualFaceMode })),
+  setCropMode: (v) =>
+    set((s) => ({
+      cropMode: v,
+      manualFaceMode: v ? false : s.manualFaceMode,
+      activeMaskTool: v ? null : s.activeMaskTool,
+    })),
+
+  setActiveMaskTool: (tool) =>
+    set((s) => ({
+      activeMaskTool: tool,
+      cropMode: tool ? false : s.cropMode,
+      manualFaceMode: tool ? false : s.manualFaceMode,
+    })),
+
+  setSelectedMaskId: (id) => set({ selectedMaskId: id }),
+
+  setShowMaskOverlay: (v) => set({ showMaskOverlay: v }),
+
+  pushActiveUndoSnapshot: () => {
+    const { activePhotoId, editsByPhoto, undoStackByPhoto } = get();
+    if (!activePhotoId) return;
+    const prev = cloneEdit(editsByPhoto[activePhotoId] || createDefaultEdit());
+    const prevStack = (undoStackByPhoto[activePhotoId] || []).slice(-19);
+    set((s) => ({
+      undoStackByPhoto: { ...s.undoStackByPhoto, [activePhotoId]: [...prevStack, prev] },
+      redoStackByPhoto: { ...s.redoStackByPhoto, [activePhotoId]: [] },
+    }));
+  },
+
+  addLocalMask: (type, geometry) => {
+    const { activePhotoId, editsByPhoto, undoStackByPhoto } = get();
+    if (!activePhotoId) return null;
+    const prev = cloneEdit(editsByPhoto[activePhotoId] || createDefaultEdit());
+    const cur = cloneEdit(prev);
+    const labelByType: Record<MaskType, string> = {
+      radial: 'Vùng tròn / Elip',
+      rectangle: 'Vùng chữ nhật',
+      linear: 'Chuyển sắc tuyến tính',
+    };
+    const count = cur.masks.length + 1;
+    const newMask: LocalMask = {
+      id: `mask_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      name: `${labelByType[type]} ${count}`,
+      type,
+      enabled: true,
+      visible: true,
+      inverted: false,
+      opacity: 100,
+      feather: 50,
+      show_overlay: true,
+      geometry: { ...createDefaultMaskGeometry(type), ...(geometry || {}) },
+      adjustments: createDefaultMaskAdjustments(),
+    };
+    cur.masks = [...cur.masks, newMask];
+    const prevStack = (undoStackByPhoto[activePhotoId] || []).slice(-19);
+    set((s) => ({
+      editsByPhoto: { ...s.editsByPhoto, [activePhotoId]: cur },
+      selectedMaskId: newMask.id,
+      activeMaskTool: null,
+      undoStackByPhoto: { ...s.undoStackByPhoto, [activePhotoId]: [...prevStack, prev] },
+      redoStackByPhoto: { ...s.redoStackByPhoto, [activePhotoId]: [] },
+      saveStatus: 'saving',
+    }));
+    void savePhotoEditToDB(activePhotoId, cur).finally(() =>
+      set({ saveStatus: 'saved', lastSavedAt: Date.now() })
+    );
+    return newMask;
+  },
+
+  updateLocalMask: (maskId, patch, pushUndo = false) => {
+    const { activePhotoId, editsByPhoto, undoStackByPhoto } = get();
+    if (!activePhotoId) return;
+    const prev = cloneEdit(editsByPhoto[activePhotoId] || createDefaultEdit());
+    const cur = cloneEdit(prev);
+    cur.masks = cur.masks.map((m) => (m.id === maskId ? { ...m, ...patch } : m));
+    const prevStack = (undoStackByPhoto[activePhotoId] || []).slice(-19);
+    set((s) => ({
+      editsByPhoto: { ...s.editsByPhoto, [activePhotoId]: cur },
+      ...(pushUndo
+        ? {
+            undoStackByPhoto: { ...s.undoStackByPhoto, [activePhotoId]: [...prevStack, prev] },
+            redoStackByPhoto: { ...s.redoStackByPhoto, [activePhotoId]: [] },
+          }
+        : {}),
+      saveStatus: 'saving',
+    }));
+    void savePhotoEditToDB(activePhotoId, cur).finally(() =>
+      set({ saveStatus: 'saved', lastSavedAt: Date.now() })
+    );
+  },
+
+  updateLocalMaskGeometry: (maskId, patch, pushUndo = false) => {
+    const { activePhotoId, editsByPhoto, undoStackByPhoto } = get();
+    if (!activePhotoId) return;
+    const prev = cloneEdit(editsByPhoto[activePhotoId] || createDefaultEdit());
+    const cur = cloneEdit(prev);
+    cur.masks = cur.masks.map((m) =>
+      m.id === maskId ? { ...m, geometry: { ...m.geometry, ...patch } } : m
+    );
+    const prevStack = (undoStackByPhoto[activePhotoId] || []).slice(-19);
+    set((s) => ({
+      editsByPhoto: { ...s.editsByPhoto, [activePhotoId]: cur },
+      ...(pushUndo
+        ? {
+            undoStackByPhoto: { ...s.undoStackByPhoto, [activePhotoId]: [...prevStack, prev] },
+            redoStackByPhoto: { ...s.redoStackByPhoto, [activePhotoId]: [] },
+          }
+        : {}),
+      saveStatus: 'saving',
+    }));
+    void savePhotoEditToDB(activePhotoId, cur).finally(() =>
+      set({ saveStatus: 'saved', lastSavedAt: Date.now() })
+    );
+  },
+
+  updateLocalMaskAdjustments: (maskId, patch, pushUndo = false) => {
+    const { activePhotoId, editsByPhoto, undoStackByPhoto } = get();
+    if (!activePhotoId) return;
+    const prev = cloneEdit(editsByPhoto[activePhotoId] || createDefaultEdit());
+    const cur = cloneEdit(prev);
+    cur.masks = cur.masks.map((m) =>
+      m.id === maskId ? { ...m, adjustments: { ...m.adjustments, ...patch } } : m
+    );
+    const prevStack = (undoStackByPhoto[activePhotoId] || []).slice(-19);
+    set((s) => ({
+      editsByPhoto: { ...s.editsByPhoto, [activePhotoId]: cur },
+      ...(pushUndo
+        ? {
+            undoStackByPhoto: { ...s.undoStackByPhoto, [activePhotoId]: [...prevStack, prev] },
+            redoStackByPhoto: { ...s.redoStackByPhoto, [activePhotoId]: [] },
+          }
+        : {}),
+      saveStatus: 'saving',
+    }));
+    void savePhotoEditToDB(activePhotoId, cur).finally(() =>
+      set({ saveStatus: 'saved', lastSavedAt: Date.now() })
+    );
+  },
+
+  duplicateLocalMask: (maskId) => {
+    const { activePhotoId, editsByPhoto, undoStackByPhoto } = get();
+    if (!activePhotoId) return;
+    const prev = cloneEdit(editsByPhoto[activePhotoId] || createDefaultEdit());
+    const src = prev.masks.find((m) => m.id === maskId);
+    if (!src) return;
+    const cur = cloneEdit(prev);
+    const copy = cloneMask(src);
+    copy.id = `mask_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    copy.name = `${src.name} (Bản sao)`;
+    copy.geometry.cx = Math.min(0.95, copy.geometry.cx + 0.03);
+    copy.geometry.cy = Math.min(0.95, copy.geometry.cy + 0.03);
+    cur.masks = [...cur.masks, copy];
+    const prevStack = (undoStackByPhoto[activePhotoId] || []).slice(-19);
+    set((s) => ({
+      editsByPhoto: { ...s.editsByPhoto, [activePhotoId]: cur },
+      selectedMaskId: copy.id,
+      undoStackByPhoto: { ...s.undoStackByPhoto, [activePhotoId]: [...prevStack, prev] },
+      redoStackByPhoto: { ...s.redoStackByPhoto, [activePhotoId]: [] },
+      saveStatus: 'saving',
+    }));
+    void savePhotoEditToDB(activePhotoId, cur).finally(() =>
+      set({ saveStatus: 'saved', lastSavedAt: Date.now() })
+    );
+    get().showToast(`Đã nhân bản mặt nạ "${src.name}".`);
+  },
+
+  deleteLocalMask: (maskId) => {
+    const { activePhotoId, editsByPhoto, undoStackByPhoto, selectedMaskId } = get();
+    if (!activePhotoId) return;
+    const prev = cloneEdit(editsByPhoto[activePhotoId] || createDefaultEdit());
+    const cur = cloneEdit(prev);
+    cur.masks = cur.masks.filter((m) => m.id !== maskId);
+    const prevStack = (undoStackByPhoto[activePhotoId] || []).slice(-19);
+    set((s) => ({
+      editsByPhoto: { ...s.editsByPhoto, [activePhotoId]: cur },
+      selectedMaskId: selectedMaskId === maskId ? (cur.masks[0]?.id ?? null) : selectedMaskId,
+      undoStackByPhoto: { ...s.undoStackByPhoto, [activePhotoId]: [...prevStack, prev] },
+      redoStackByPhoto: { ...s.redoStackByPhoto, [activePhotoId]: [] },
+      saveStatus: 'saving',
+    }));
+    void savePhotoEditToDB(activePhotoId, cur).finally(() =>
+      set({ saveStatus: 'saved', lastSavedAt: Date.now() })
+    );
+    get().showToast('Đã xóa mặt nạ.');
+  },
   setDetectedFaces: (faces, elapsedMs) => set({ detectedFaces: faces, renderElapsedMs: elapsedMs }),
   setHistogram: (h) => set({ histogram: h }),
   setCustomLUTs: (luts) => set({ customLUTs: luts }),

@@ -24,6 +24,7 @@ import { PhotoEditState } from '../types';
 function hasManualEdits(edit?: PhotoEditState): boolean {
   if (!edit) return false;
   if (edit.preset_id) return true;
+  if (Array.isArray(edit.masks) && edit.masks.some((m) => m.enabled)) return true;
   const x = edit.xmp;
   if (
     x.auto_tone ||
@@ -463,6 +464,7 @@ export const Filmstrip: React.FC = () => {
                         ['detail', 'Chi tiết, Độ nét & Tối 4 góc'],
                         ['beauty', 'Làm đẹp chân dung'],
                         ['enhance', 'Khử nhiễu & Phục hồi khuôn mặt'],
+                        ['masks', 'Mặt nạ cục bộ'],
                       ] as Array<[keyof PasteCategories, string]>
                     ).map(([k, lbl]) => (
                       <label

@@ -141,6 +141,58 @@ export interface EnhanceState {
   sharpen: number; // 0..100
 }
 
+export type MaskType = 'radial' | 'rectangle' | 'linear';
+
+export interface MaskGeometry {
+  // Normalized [0..1] image coordinates for radial & rectangle
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+  rotation: number; // degrees -180..180
+  // Normalized [0..1] start & end points for linear gradient
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export interface MaskAdjustments {
+  // Light
+  exposure: number; // -3..+3
+  contrast: number; // -100..+100
+  highlights: number; // -100..+100
+  shadows: number; // -100..+100
+  whites: number; // -100..+100
+  blacks: number; // -100..+100
+  // Color
+  temp: number; // -100..+100
+  tint: number; // -100..+100
+  hue: number; // -180..+180
+  saturation: number; // -100..+100
+  vibrance: number; // -100..+100
+  color_overlay: string; // hex #RRGGBB
+  color_overlay_amount: number; // 0..100
+  // Detail
+  texture: number; // -100..+100
+  clarity: number; // -100..+100
+  sharpness: number; // 0..150
+}
+
+export interface LocalMask {
+  id: string;
+  name: string;
+  type: MaskType;
+  enabled: boolean;
+  visible: boolean;
+  inverted: boolean;
+  opacity: number; // 0..100
+  feather: number; // 0..100
+  show_overlay: boolean; // visualization only; never baked into export
+  geometry: MaskGeometry;
+  adjustments: MaskAdjustments;
+}
+
 export interface PhotoEditState {
   preset_id: string | null;
   preset_name: string | null;
@@ -148,6 +200,7 @@ export interface PhotoEditState {
   adjust: AdjustState;
   beauty: BeautyState;
   enhance: EnhanceState;
+  masks: LocalMask[];
 }
 
 export interface ComboPreset {
@@ -676,6 +729,62 @@ export function cloneXMP(p?: XMPParams): XMPParams {
   };
 }
 
+export function createDefaultMaskAdjustments(): MaskAdjustments {
+  return {
+    exposure: 0,
+    contrast: 0,
+    highlights: 0,
+    shadows: 0,
+    whites: 0,
+    blacks: 0,
+    temp: 0,
+    tint: 0,
+    hue: 0,
+    saturation: 0,
+    vibrance: 0,
+    color_overlay: '#3B82F6',
+    color_overlay_amount: 0,
+    texture: 0,
+    clarity: 0,
+    sharpness: 0,
+  };
+}
+
+export function createDefaultMaskGeometry(type: MaskType): MaskGeometry {
+  if (type === 'linear') {
+    return {
+      cx: 0.5,
+      cy: 0.5,
+      rx: 0.25,
+      ry: 0.25,
+      rotation: 0,
+      x1: 0.5,
+      y1: 0.15,
+      x2: 0.5,
+      y2: 0.75,
+    };
+  }
+  return {
+    cx: 0.5,
+    cy: 0.5,
+    rx: 0.22,
+    ry: 0.22,
+    rotation: 0,
+    x1: 0.5,
+    y1: 0.2,
+    x2: 0.5,
+    y2: 0.8,
+  };
+}
+
+export function cloneMask(m: LocalMask): LocalMask {
+  return {
+    ...m,
+    geometry: { ...createDefaultMaskGeometry(m.type), ...(m.geometry || {}) },
+    adjustments: { ...createDefaultMaskAdjustments(), ...(m.adjustments || {}) },
+  };
+}
+
 export function createDefaultEdit(): PhotoEditState {
   return {
     preset_id: null,
@@ -684,6 +793,7 @@ export function createDefaultEdit(): PhotoEditState {
     adjust: { ...DEFAULT_ADJUST },
     beauty: { ...DEFAULT_BEAUTY },
     enhance: { ...DEFAULT_ENHANCE },
+    masks: [],
   };
 }
 

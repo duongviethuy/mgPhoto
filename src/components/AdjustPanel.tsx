@@ -48,6 +48,7 @@ import { readSynchronousPreferences } from '../store/preferences';
 import { FaceDetectorMode, HSL_CHANNELS, createDefaultEdit } from '../types';
 import { ColorGradientSlider } from './ColorGradientSlider';
 import { LiveHistogram } from './LiveHistogram';
+import { MaskPanel } from './MaskPanel';
 import {
   BASIC_TONE_GRADIENTS,
   HUE_SPECTRUM_GRADIENT,
@@ -266,8 +267,9 @@ export const AdjustPanel: React.FC = () => {
   const setSettingsModalOpen = useAppStore((s) => s.setSettingsModalOpen);
   const showToast = useAppStore((s) => s.showToast);
 
-  // PROGRESSIVE DISCLOSURE 3-LEVEL TABS: Cơ bản (Basic) | Nâng cao (Advanced) | AI
-  const [mainTab, setMainTab] = useState<'basic' | 'advanced' | 'ai'>('basic');
+  // PROGRESSIVE DISCLOSURE 4-TAB SWITCHER: Cơ bản | Nâng cao | Mặt nạ | Tự động
+  const [mainTab, setMainTab] = useState<'basic' | 'advanced' | 'masks' | 'ai'>('basic');
+  const maskCount = (edit.masks || []).length;
   const [toolSearch, setToolSearch] = useState('');
 
   const [openSections, setOpenSections] = useState<Record<DevelopSectionKey, boolean>>({
@@ -649,12 +651,12 @@ export const AdjustPanel: React.FC = () => {
         className="hidden"
       />
 
-      {/* PROGRESSIVE DISCLOSURE 3-LEVEL SWITCHER: Cơ bản | Nâng cao | AI */}
+      {/* PROGRESSIVE DISCLOSURE 4-TAB SWITCHER: Cơ bản | Nâng cao | Mặt nạ | Tự động */}
       <div className="p-2.5 border-b border-[#262E3D] space-y-2">
         <div
           role="tablist"
           aria-label="Cấp độ chỉnh sửa"
-          className="grid grid-cols-3 bg-[#0D1117] p-1 rounded-xl border border-[#262E3D] text-[11.5px] font-medium gap-1"
+          className="grid grid-cols-4 bg-[#0D1117] p-1 rounded-xl border border-[#262E3D] text-[10.5px] font-medium gap-0.5"
         >
           <button
             role="tab"
@@ -686,6 +688,20 @@ export const AdjustPanel: React.FC = () => {
           </button>
           <button
             role="tab"
+            aria-selected={mainTab === 'masks'}
+            onClick={() => setMainTab('masks')}
+            className={`mg-btn py-1.5 rounded-lg flex items-center justify-center gap-1 whitespace-nowrap ${
+              mainTab === 'masks'
+                ? 'bg-[var(--accent)] text-white font-bold shadow-sm'
+                : 'text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-[#1E2530]'
+            }`}
+            title="Tạo và chỉnh sửa mặt nạ cục bộ (Tròn/Elip, Chữ nhật, Chuyển sắc tuyến tính)"
+          >
+            <Layers className={`w-3 h-3 shrink-0 ${mainTab === 'masks' ? 'text-white' : 'text-[#60A5FA]'}`} />
+            <span>Mặt nạ{maskCount > 0 ? ` (${maskCount})` : ''}</span>
+          </button>
+          <button
+            role="tab"
             aria-selected={mainTab === 'ai'}
             onClick={() => setMainTab('ai')}
             className={`mg-btn py-1.5 rounded-lg flex items-center justify-center gap-1 whitespace-nowrap ${
@@ -706,6 +722,8 @@ export const AdjustPanel: React.FC = () => {
               ? 'Chỉnh sửa cơ bản'
               : mainTab === 'advanced'
               ? 'Chỉnh sửa nâng cao'
+              : mainTab === 'masks'
+              ? 'Mặt nạ cục bộ'
               : 'Cân chỉnh tự động & Làm đẹp'}
           </span>
           <div className="flex items-center gap-1 shrink-0">
@@ -1349,8 +1367,11 @@ export const AdjustPanel: React.FC = () => {
             )}
           </div>
         </div>
+      ) : mainTab === 'masks' ? (
+        /* ================= TAB 3: MẶT NẠ (LOCAL MASKING) ================= */
+        <MaskPanel disabled={disabled} />
       ) : (
-        /* ================= TAB 3: TỰ ĐỘNG (CÂN CHỈNH ẢNH, NHẬN DIỆN KHUÔN MẶT, LÀM ĐẸP, PHỤC HỒI, KHỬ NHIỄU) ================= */
+        /* ================= TAB 4: TỰ ĐỘNG (CÂN CHỈNH ẢNH, NHẬN DIỆN KHUÔN MẶT, LÀM ĐẸP, PHỤC HỒI, KHỬ NHIỄU) ================= */
         <div
           ref={scrollAreaRef}
           className={`mg-panel-fade flex-1 overflow-y-auto p-3 space-y-3.5 ${
