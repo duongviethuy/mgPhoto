@@ -69,6 +69,12 @@ export const api = {
       body: JSON.stringify({ folder_path }),
     }),
 
+  removeRecentAlbum: (folder_path?: string | null) =>
+    request<{ recent_albums: AlbumSummary[] }>('/api/album/recent/remove', {
+      method: 'POST',
+      body: JSON.stringify({ folder_path: folder_path ?? null }),
+    }),
+
   addPhotoFiles: (file_paths: string[]) =>
     request<{ count: number; photos: PhotoItem[] }>('/api/album/files', {
       method: 'POST',

@@ -616,7 +616,7 @@ export const AdjustPanel: React.FC = () => {
         <div
           role="tablist"
           aria-label="Cấp độ chỉnh sửa"
-          className="grid grid-cols-3 bg-[#0D1117] p-0.5 rounded-xl border border-[#262E3D] text-[11.5px] font-semibold"
+          className="grid grid-cols-3 bg-[#0D1117] p-1 rounded-xl border border-[#262E3D] text-[11.5px] font-medium gap-1"
         >
           <button
             role="tab"
@@ -624,12 +624,12 @@ export const AdjustPanel: React.FC = () => {
             onClick={() => setMainTab('basic')}
             className={`mg-btn py-1.5 rounded-lg flex items-center justify-center gap-1 whitespace-nowrap ${
               mainTab === 'basic'
-                ? 'bg-[#1E2530] text-[#F3F4F6] shadow-sm'
-                : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                ? 'bg-[var(--accent)] text-white font-bold shadow-sm'
+                : 'text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-[#1E2530]'
             }`}
             title="Chỉnh sửa nhanh ánh sáng, cân bằng trắng, màu sắc và độ nét cơ bản"
           >
-            <Sliders className="w-3 h-3 text-[#60A5FA] shrink-0" />
+            <Sliders className={`w-3 h-3 shrink-0 ${mainTab === 'basic' ? 'text-white' : 'text-[#60A5FA]'}`} />
             Cơ bản
           </button>
           <button
@@ -638,12 +638,12 @@ export const AdjustPanel: React.FC = () => {
             onClick={() => setMainTab('advanced')}
             className={`mg-btn py-1.5 rounded-lg flex items-center justify-center gap-1 whitespace-nowrap ${
               mainTab === 'advanced'
-                ? 'bg-[#1E2530] text-[#F3F4F6] shadow-sm'
-                : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                ? 'bg-[var(--accent)] text-white font-bold shadow-sm'
+                : 'text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-[#1E2530]'
             }`}
             title="Chỉnh sửa chuyên sâu: Bộ trộn màu HSL, Đường cong, Phân màu, 3D LUT, Chi tiết"
           >
-            <SlidersHorizontal className="w-3 h-3 text-indigo-400 shrink-0" />
+            <SlidersHorizontal className={`w-3 h-3 shrink-0 ${mainTab === 'advanced' ? 'text-white' : 'text-indigo-400'}`} />
             Nâng cao
           </button>
           <button
@@ -652,12 +652,12 @@ export const AdjustPanel: React.FC = () => {
             onClick={() => setMainTab('ai')}
             className={`mg-btn py-1.5 rounded-lg flex items-center justify-center gap-1 whitespace-nowrap ${
               mainTab === 'ai'
-                ? 'bg-[#1E2530] text-[#F3F4F6] shadow-sm'
-                : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                ? 'bg-violet-600 text-white font-bold shadow-sm'
+                : 'text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-[#1E2530]'
             }`}
             title="Tự động cân chỉnh AI, làm đẹp chân dung và khử nhiễu cục bộ"
           >
-            <Sparkles className="w-3 h-3 text-violet-400 shrink-0" />
+            <Sparkles className={`w-3 h-3 shrink-0 ${mainTab === 'ai' ? 'text-white' : 'text-violet-400'}`} />
             AI
           </button>
         </div>
@@ -1045,9 +1045,9 @@ export const AdjustPanel: React.FC = () => {
                       <button
                         key={k}
                         onClick={() => setHslTab(k)}
-                        className={`py-1 rounded-md transition-all ${
+                        className={`mg-btn py-1 rounded-md ${
                           hslTab === k
-                            ? 'bg-[#1E2530] text-[#F3F4F6] shadow-sm'
+                            ? 'bg-[var(--accent)] text-white font-bold shadow-sm'
                             : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
                         }`}
                       >

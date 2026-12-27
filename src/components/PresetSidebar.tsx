@@ -134,23 +134,23 @@ export const PresetSidebar: React.FC = () => {
     <aside className="w-[240px] xl:w-[268px] shrink-0 bg-[#161B22] border-r border-[#262E3D] flex flex-col h-full overflow-hidden">
       {/* Tabs */}
       <div className="p-2.5 border-b border-[#262E3D]">
-        <div className="grid grid-cols-2 bg-[#0D1117] p-0.5 rounded-lg border border-[#262E3D] text-xs font-medium">
+        <div className="grid grid-cols-2 bg-[#0D1117] p-1 rounded-xl border border-[#262E3D] text-xs font-medium gap-1">
           <button
             onClick={() => setTab('xmp')}
-            className={`py-1.5 rounded-md transition-all whitespace-nowrap ${
+            className={`mg-btn py-1.5 rounded-lg whitespace-nowrap ${
               tab === 'xmp'
-                ? 'bg-[#1E2530] text-[#F3F4F6] shadow-sm font-semibold'
-                : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                ? 'bg-[var(--accent)] text-white shadow-sm font-bold'
+                : 'text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-[#1E2530]'
             }`}
           >
             Preset ({presets.length})
           </button>
           <button
             onClick={() => setTab('combo')}
-            className={`py-1.5 rounded-md transition-all whitespace-nowrap ${
+            className={`mg-btn py-1.5 rounded-lg whitespace-nowrap ${
               tab === 'combo'
-                ? 'bg-[#1E2530] text-[#F3F4F6] shadow-sm font-semibold'
-                : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                ? 'bg-[var(--accent)] text-white shadow-sm font-bold'
+                : 'text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-[#1E2530]'
             }`}
           >
             Combo ({combos.length})

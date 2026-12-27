@@ -15,7 +15,9 @@ import {
   Redo2,
   ScanFace,
   Settings,
+  Trash2,
   Undo2,
+  X,
 } from 'lucide-react';
 import { api, pickFolderDialog } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
@@ -46,6 +48,7 @@ export const TopBar: React.FC = () => {
   const canRedo = redoCount > 0;
 
   const setAlbum = useAppStore((s) => s.setAlbum);
+  const setRecentAlbums = useAppStore((s) => s.setRecentAlbums);
   const addPhotos = useAppStore((s) => s.addPhotos);
   const setCompareMode = useAppStore((s) => s.setCompareMode);
   const setCropMode = useAppStore((s) => s.setCropMode);
@@ -71,6 +74,36 @@ export const TopBar: React.FC = () => {
     } catch (err: any) {
       showToast(`Lỗi mở thư mục: ${err.message || err}`);
     }
+  };
+
+  const handleRemoveRecentAlbum = async (e: React.MouseEvent, albumPath: string, name: string) => {
+    e.stopPropagation();
+    const optimistic = recentAlbums.filter((a) => a.path !== albumPath);
+    setRecentAlbums(optimistic);
+    if (optimistic.length === 0 && subAlbums.length === 0) {
+      setAlbumMenuOpen(false);
+    }
+    try {
+      const res = await api.removeRecentAlbum(albumPath);
+      setRecentAlbums(res.recent_albums);
+    } catch {
+      // keep optimistic UI update if backend is older
+    }
+    showToast(`Đã xóa "${name}" khỏi album gần đây.`);
+  };
+
+  const handleClearAllRecentAlbums = async () => {
+    setRecentAlbums([]);
+    if (subAlbums.length === 0) {
+      setAlbumMenuOpen(false);
+    }
+    try {
+      const res = await api.removeRecentAlbum(null);
+      setRecentAlbums(res.recent_albums);
+    } catch {
+      // keep optimistic UI update
+    }
+    showToast('Đã xóa toàn bộ danh sách album gần đây.');
   };
 
   const handleOpenAlbum = async () => {
@@ -217,25 +250,55 @@ export const TopBar: React.FC = () => {
 
                   {recentAlbums.length > 0 && (
                     <div className="space-y-1">
-                      <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#6B7280]">
-                        Album gần đây
+                      <div className="px-2 py-1 flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-[#6B7280]">
+                          Album gần đây
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleClearAllRecentAlbums}
+                          className="mg-btn flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium text-[#9CA3AF] hover:text-red-400 hover:bg-red-500/10"
+                          title="Xóa toàn bộ lịch sử album gần đây (không xóa ảnh trên máy)"
+                        >
+                          <Trash2 className="w-2.5 h-2.5" />
+                          Xóa tất cả
+                        </button>
                       </div>
                       {recentAlbums.map((alb) => (
-                        <button
+                        <div
                           key={alb.path}
                           onClick={() => openAlbumByPath(alb.path)}
-                          className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left transition-colors ${
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              openAlbumByPath(alb.path);
+                            }
+                          }}
+                          className={`group w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left cursor-pointer transition-colors ${
                             albumFolder === alb.path
                               ? 'bg-[#3B82F6]/20 text-[#93C5FD] font-semibold'
                               : 'hover:bg-[#1E2530] text-[#E5E7EB]'
                           }`}
                           title={alb.path}
                         >
-                          <span className="truncate">{alb.name}</span>
-                          <span className="text-[10px] text-[#9CA3AF] shrink-0 ml-2">
-                            {alb.count} ảnh
-                          </span>
-                        </button>
+                          <span className="truncate flex-1 min-w-0">{alb.name}</span>
+                          <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                            <span className="text-[10px] text-[#9CA3AF] tabular-nums">
+                              {alb.count} ảnh
+                            </span>
+                            <button
+                              type="button"
+                              aria-label={`Xóa ${alb.name} khỏi album gần đây`}
+                              onClick={(e) => handleRemoveRecentAlbum(e, alb.path, alb.name)}
+                              className="p-0.5 rounded text-[#6B7280] opacity-60 group-hover:opacity-100 hover:text-red-400 hover:bg-red-500/15 transition-all"
+                              title="Xóa khỏi danh sách gần đây (không xóa thư mục ảnh gốc)"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
                       ))}
                     </div>
                   )}

@@ -739,6 +739,30 @@ async def api_scan_album(req: FolderRequest):
     }
 
 
+class RecentAlbumRemoveRequest(BaseModel):
+    folder_path: Optional[str] = None
+
+
+@app.post("/api/album/recent/remove")
+async def api_remove_recent_album(req: RecentAlbumRemoveRequest):
+    cfg = await get_config()
+    recent: List[Dict[str, Any]] = cfg.get("recent_albums", [])
+    if req.folder_path:
+        norm_target = os.path.normcase(os.path.normpath(req.folder_path))
+        recent = [
+            r for r in recent
+            if os.path.normcase(os.path.normpath(str(r.get("path", "")))) != norm_target
+        ]
+        if cfg.get("last_album_folder") and os.path.normcase(os.path.normpath(str(cfg["last_album_folder"]))) == norm_target:
+            cfg["last_album_folder"] = recent[0]["path"] if recent else ""
+    else:
+        recent = []
+        cfg["last_album_folder"] = ""
+    cfg["recent_albums"] = recent
+    _save_json(CONFIG_FILE, cfg)
+    return {"recent_albums": cfg["recent_albums"]}
+
+
 @app.post("/api/album/files")
 async def api_add_photo_files(req: FilePathsRequest):
     items = await asyncio.to_thread(inspect_photo_files, req.file_paths)

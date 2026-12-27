@@ -296,12 +296,12 @@ export const ExportModal: React.FC = () => {
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <span className="font-semibold text-[#D1D5DB] block">Phạm vi xuất</span>
-              <div className="grid grid-cols-2 bg-[#0D1117] p-0.5 rounded-lg border border-[#262E3D]">
+              <div className="grid grid-cols-2 bg-[#0D1117] p-0.5 rounded-lg border border-[#262E3D] gap-0.5">
                 <button
                   type="button"
                   onClick={() => setScope('all')}
-                  className={`mg-btn py-1.5 rounded-md font-medium ${
-                    scope === 'all' ? 'bg-[#1E2530] text-[#F3F4F6] shadow-sm' : 'text-[#9CA3AF]'
+                  className={`mg-btn py-1.5 rounded-md ${
+                    scope === 'all' ? 'bg-[var(--accent)] text-white font-bold shadow-sm' : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
                   }`}
                 >
                   Cả album ({photos.length})
@@ -309,8 +309,8 @@ export const ExportModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setScope('selected')}
-                  className={`mg-btn py-1.5 rounded-md font-medium ${
-                    scope === 'selected' ? 'bg-[#1E2530] text-[#F3F4F6] shadow-sm' : 'text-[#9CA3AF]'
+                  className={`mg-btn py-1.5 rounded-md ${
+                    scope === 'selected' ? 'bg-[var(--accent)] text-white font-bold shadow-sm' : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
                   }`}
                 >
                   Đang chọn ({selectedPhotoIds.length})
