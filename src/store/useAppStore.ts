@@ -463,6 +463,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
       photos: remaining,
       activePhotoId: nextActive,
       selectedPhotoIds: nextActive ? [nextActive] : [],
+      selectedMaskId: null,
+      activeMaskTool: null,
     });
     get().showToast(`Đã loại ${removeSet.size} ảnh khỏi danh sách review.`);
   },
@@ -1363,6 +1365,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const { activePhotoId, editsByPhoto, undoStackByPhoto, selectedMaskId } = get();
     if (!activePhotoId) return;
     const prev = cloneEdit(editsByPhoto[activePhotoId] || createDefaultEdit());
+    const targetMask = prev.masks.find((m) => m.id === maskId);
     const cur = cloneEdit(prev);
     cur.masks = cur.masks.filter((m) => m.id !== maskId);
     const prevStack = (undoStackByPhoto[activePhotoId] || []).slice(-19);
@@ -1376,7 +1379,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
     void savePhotoEditToDB(activePhotoId, cur).finally(() =>
       set({ saveStatus: 'saved', lastSavedAt: Date.now() })
     );
-    get().showToast('Đã xóa mặt nạ.');
+    get().showToast(
+      targetMask
+        ? `Đã xóa mặt nạ "${targetMask.name}" (Ctrl+Z để hoàn tác).`
+        : 'Đã xóa mặt nạ (Ctrl+Z để hoàn tác).'
+    );
   },
   setDetectedFaces: (faces, elapsedMs) => set({ detectedFaces: faces, renderElapsedMs: elapsedMs }),
   setHistogram: (h) => set({ histogram: h }),

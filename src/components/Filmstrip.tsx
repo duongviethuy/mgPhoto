@@ -213,6 +213,31 @@ export const Filmstrip: React.FC = () => {
       const mod = e.ctrlKey || e.metaKey;
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
+        const st = useAppStore.getState();
+        const activeMasks = st.activePhotoId
+          ? (st.editsByPhoto[st.activePhotoId]?.masks || [])
+          : [];
+        const hasSelectedMask = Boolean(
+          st.selectedMaskId && activeMasks.some((m) => m.id === st.selectedMaskId)
+        );
+
+        // Ưu tiên 1: Nếu đang chọn mặt nạ (mask), phím Delete/Backspace CHỈ xóa mặt nạ đó — tuyệt đối không xóa ảnh.
+        if (hasSelectedMask && st.selectedMaskId) {
+          e.preventDefault();
+          st.deleteLocalMask(st.selectedMaskId);
+          return;
+        }
+
+        // Ưu tiên 2: Đang ở chế độ vẽ mặt nạ, cắt ảnh, focus trong bảng chỉnh sửa, hoặc đang mở tab Mặt nạ (mà không focus ở dải ảnh) thì không xóa ảnh.
+        const activeEl = (document.activeElement as HTMLElement | null) || target;
+        const inFilmstrip = Boolean(activeEl?.closest?.('[data-filmstrip="true"]'));
+        const inAdjustPanel = Boolean(activeEl?.closest?.('[data-adjust-panel="true"]'));
+        const maskPanelOpen = Boolean(document.querySelector('[data-mask-panel="true"]'));
+
+        if (st.activeMaskTool || st.cropMode || inAdjustPanel || (maskPanelOpen && !inFilmstrip)) {
+          return;
+        }
+
         if (selectedPhotoIds.length > 0) {
           e.preventDefault();
           removeSelectedPhotos();
@@ -254,6 +279,15 @@ export const Filmstrip: React.FC = () => {
       }
 
       if (e.key === 'Escape') {
+        const st = useAppStore.getState();
+        if (st.activeMaskTool) {
+          st.setActiveMaskTool(null);
+          return;
+        }
+        if (st.selectedMaskId) {
+          st.setSelectedMaskId(null);
+          return;
+        }
         setSweepMode(false);
         setContextMenu(null);
         if (selectedPhotoIds.length > 1) {
@@ -372,7 +406,7 @@ export const Filmstrip: React.FC = () => {
   const visibleSlice = photos.slice(startIdx, endIdx + 1);
 
   return (
-    showStrip && <div className="h-[122px] shrink-0 bg-[#161B22] border-t border-[#262E3D] flex flex-col select-none" data-tooltips={tooltipsEnabled}>
+    showStrip && <div data-filmstrip="true" tabIndex={-1} className="h-[122px] shrink-0 bg-[#161B22] border-t border-[#262E3D] flex flex-col select-none outline-none" data-tooltips={tooltipsEnabled}>
       {/* Mini Toolbar */}
       <div className="h-8 px-3 border-b border-[#262E3D] flex items-center justify-between text-[11px] text-[#9CA3AF] gap-2">
         <div className="flex items-center gap-2.5 min-w-0">

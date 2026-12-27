@@ -154,6 +154,7 @@ export const MaskPanel: React.FC<{ disabled?: boolean }> = ({ disabled = false }
 
   return (
     <div
+      data-mask-panel="true"
       className={`mg-panel-fade flex-1 overflow-y-auto ${
         disabled || !activePhotoId ? 'opacity-45 pointer-events-none' : ''
       }`}

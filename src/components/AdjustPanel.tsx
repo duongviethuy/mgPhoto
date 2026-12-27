@@ -640,7 +640,7 @@ export const AdjustPanel: React.FC = () => {
   );
 
   return (
-    <aside className="w-[312px] xl:w-[336px] shrink-0 bg-[#161B22] border-l border-[#262E3D] flex flex-col h-full overflow-hidden">
+    <aside data-adjust-panel="true" className="w-[312px] xl:w-[336px] shrink-0 bg-[#161B22] border-l border-[#262E3D] flex flex-col h-full overflow-hidden">
       <input
         id="lut-upload-input"
         name="lut-upload-input"
