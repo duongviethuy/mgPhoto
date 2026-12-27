@@ -321,12 +321,10 @@ class MemoryBudgetTracker:
                 if deadline is not None:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        # Proceed gracefully rather than deadlocking indefinitely
-                        self._active_bytes += req
-                        self._active_reservations += 1
-                        if self._active_bytes > self._peak_bytes:
-                            self._peak_bytes = self._active_bytes
-                        return req
+                        raise MemoryError(
+                            f"Memory budget timeout ({self._max_bytes // (1024*1024)} MB cap, "
+                            f"active={self._active_bytes // (1024*1024)} MB, requested={req // (1024*1024)} MB)"
+                        )
                     self._cond.wait(timeout=min(0.25, remaining))
                 else:
                     self._cond.wait(timeout=0.25)

@@ -153,14 +153,23 @@ async function stopBackendGracefully(): Promise<void> {
   }
 }
 
+function resolveAppIcon(): string | undefined {
+  const candidates = [
+    path.join(__dirname, '..', 'dist', 'mgPhotoIcon.png'),
+    path.join(__dirname, '..', 'public', 'mgPhotoIcon.png'),
+  ];
+  return candidates.find((p) => fs.existsSync(p));
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1480,
     height: 920,
     minWidth: 1120,
     minHeight: 720,
-    backgroundColor: '#F7F8FA',
-    title: 'mgPhoto — Chỉnh sửa ảnh hàng loạt',
+    backgroundColor: '#0B0F19',
+    title: 'mgPhoto — See More. Create Better.',
+    icon: resolveAppIcon(),
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

@@ -46,13 +46,41 @@ class ModelFileSpec:
 @dataclass
 class AIModelSpec:
     id: str
-    category: str  # "face_parsing" | "face_restore" | "ai_denoise"
+    category: str  # "face_parsing" | "face_restore" | "ai_denoise" | "auto_develop_iqa"
     name: str
     badge: str
     description: str
     size_label: str
     primary_file: str
     files: List[ModelFileSpec]
+    tier: str = "recommended"  # "recommended" | "specialized" | "legacy" | "remove_candidate"
+    tier_reason: str = ""
+
+
+# Benchmark-verified provider routing (measured on Windows ORT-DirectML 1.24.4):
+# - MUSIQ & CLIP-IQA+: DirectML fails on Reshape node (80070057); CPU is reliable (36-45ms).
+# - Zero-DCE++: CPU (2.96ms) is 2.2x faster than DirectML (6.48ms) and avoids GPU queue wait.
+# - Heavy CNN/Transformer models: DirectML is 4x-30x faster than CPU.
+MODEL_PROVIDER_POLICY: Dict[str, str] = {
+    "musiq_model.onnx": "cpu",
+    "clipiqa_model.onnx": "cpu",
+    "zero_dce.onnx": "cpu",
+    "resnet34_v2.onnx": "directml",
+    "resnet18_v2.onnx": "directml",
+    "retinaface_10g.onnx": "directml",
+    "yoloface_8n.onnx": "directml",
+    "face_detection_yunet_2023mar.onnx": "directml",
+    "restoreformer_plus_plus.onnx": "directml",
+    "gpen_bfr_1024.onnx": "directml",
+    "codeformer.onnx": "directml",
+    "gfpgan_1.4.onnx": "directml",
+    "nafnet-sidd-w32.onnx": "directml",
+    "NAFNet-SIDD-width64.onnx": "directml",
+    "scunet_color_real_psnr.onnx": "directml",
+    "restormer.onnx": "directml",
+    "retinexformer.onnx": "directml",
+    "realesr-general-x4v3.onnx": "directml",
+}
 
 
 CATEGORY_META: List[Dict[str, str]] = [
@@ -85,15 +113,17 @@ _MEDIAPIPE_FILE = ModelFileSpec(
 )
 
 AI_MODELS: Dict[str, AIModelSpec] = {
-    # --- Category 1: Face Parsing ---
+    # --- Category 1: Face Parsing (Flagship strongest model only — no lightweight/flash models) ---
     "bisenet_r34_v2": AIModelSpec(
         id="bisenet_r34_v2",
         category="face_parsing",
         name="BiSeNet ResNet-34 v2 + MediaPipe 478",
-        badge="Khuyên dùng • Chính xác nhất",
+        badge="Mạnh nhất • Chính xác nhất",
         description="Mạng sâu ResNet-34 bám sát viền tóc, lông mi, gọng kính và vùng cổ — tối ưu làm mịn da giữ vân chuẩn studio.",
         size_label="~93 MB",
         primary_file="resnet34_v2.onnx",
+        tier="recommended",
+        tier_reason="44.2ms trên DirectML (nhanh gấp 4.2× CPU), tách da 19 lớp chuẩn xác nhất.",
         files=[
             _MEDIAPIPE_FILE,
             ModelFileSpec(
@@ -103,32 +133,17 @@ AI_MODELS: Dict[str, AIModelSpec] = {
             ),
         ],
     ),
-    "bisenet_r18_v2": AIModelSpec(
-        id="bisenet_r18_v2",
-        category="face_parsing",
-        name="BiSeNet ResNet-18 v2 + MediaPipe 478",
-        badge="Siêu nhanh • Nhẹ",
-        description="Tốc độ tách vùng da cực nhanh (< 40ms trên GPU), lý tưởng khi xuất hàng loạt hàng trăm ảnh tiệc.",
-        size_label="~55 MB",
-        primary_file="resnet18_v2.onnx",
-        files=[
-            _MEDIAPIPE_FILE,
-            ModelFileSpec(
-                filename="resnet18_v2.onnx",
-                url="https://github.com/yakhyo/face-parsing/releases/download/weights/resnet18_v2.onnx",
-                size_mb=50.9,
-            ),
-        ],
-    ),
-    # --- Category 2: Face Restoration ---
+    # --- Category 2: Face Restoration (Top 2 strongest models) ---
     "restoreformer_pp": AIModelSpec(
         id="restoreformer_pp",
         category="face_restore",
         name="RestoreFormer++ (SOTA)",
-        badge="Khuyên dùng • ~0.28s/mặt",
-        description="Xử lý cực tốt ảnh góc nghiêng, giữ đúng gương mặt thật tự nhiên nhất (~280ms/khuôn mặt trên GPU DirectX 12).",
+        badge="Khuyên dùng • Tự nhiên nhất",
+        description="Xử lý cực tốt ảnh góc nghiêng, giữ đúng gương mặt thật tự nhiên nhất (~294ms/khuôn mặt trên GPU DirectX 12).",
         size_label="~281 MB",
         primary_file="restoreformer_plus_plus.onnx",
+        tier="recommended",
+        tier_reason="294ms trên DirectML (nhanh gấp 19× CPU), giữ nét mặt tự nhiên nhất.",
         files=[
             ModelFileSpec(
                 filename="restoreformer_plus_plus.onnx",
@@ -137,33 +152,16 @@ AI_MODELS: Dict[str, AIModelSpec] = {
             ),
         ],
     ),
-    "gpen_bfr_1024": AIModelSpec(
-        id="gpen_bfr_1024",
-        category="face_restore",
-        name="GPEN-BFR 1024 HD",
-        badge="Siêu nét 1024px • Studio",
-        description="Độ phân giải khuôn mặt 1024×1024 cho chi tiết mắt, lông mi và vân da sắc nét chuẩn ảnh cưới studio.",
-        size_label="~272 MB",
-        primary_file="gpen_bfr_1024.onnx",
-        files=[
-            ModelFileSpec(
-                filename="gpen_bfr_1024.onnx",
-                url="https://huggingface.co/facefusion/models-3.0.0/resolve/main/gpen_bfr_1024.onnx",
-                fallback_urls=[
-                    "https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/gpen_bfr_1024.onnx",
-                ],
-                size_mb=272.0,
-            ),
-        ],
-    ),
     "codeformer": AIModelSpec(
         id="codeformer",
         category="face_restore",
         name="CodeFormer (NTU)",
-        badge="Cứu ảnh mờ nặng / Rung tay",
+        badge="Mạnh nhất cứu ảnh mờ / Rung tay",
         description="Mạnh nhất khi ảnh bị out nét nặng hoặc rung tay nhờ Transformer Codebook kèm thanh trượt giữ nét mặt gốc.",
         size_label="~360 MB",
         primary_file="codeformer.onnx",
+        tier="specialized",
+        tier_reason="Chuyên cứu ảnh mờ nặng/out nét có thanh điều chỉnh fidelity.",
         files=[
             ModelFileSpec(
                 filename="codeformer.onnx",
@@ -175,50 +173,17 @@ AI_MODELS: Dict[str, AIModelSpec] = {
             ),
         ],
     ),
-    "gfpgan_1.4": AIModelSpec(
-        id="gfpgan_1.4",
-        category="face_restore",
-        name="GFPGAN v1.4",
-        badge="Nhanh • Cổ điển",
-        description="Phục hồi nhanh và làm sáng mịn nhẹ nhàng, phù hợp ảnh chụp sự kiện số lượng lớn.",
-        size_label="~325 MB",
-        primary_file="gfpgan_1.4.onnx",
-        files=[
-            ModelFileSpec(
-                filename="gfpgan_1.4.onnx",
-                url="https://huggingface.co/facefusion/models-3.0.0/resolve/main/gfpgan_1.4.onnx",
-                fallback_urls=[
-                    "https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/gfpgan_1.4.onnx",
-                ],
-                size_mb=324.5,
-            ),
-        ],
-    ),
-    # --- Category 3: AI Denoise & Detail ---
-    "nafnet_sidd_w32": AIModelSpec(
-        id="nafnet_sidd_w32",
-        category="ai_denoise",
-        name="NAFNet-SIDD Width-32 (SOTA • Nhanh nhất)",
-        badge="Khuyên dùng • Tốc độ x3",
-        description="Nhẹ và nhanh gấp 3 lần bản Width-64 trên GPU nhưng vẫn giữ chất lượng khử nhiễu cảm biến máy ảnh hàng đầu.",
-        size_label="~112 MB",
-        primary_file="nafnet-sidd-w32.onnx",
-        files=[
-            ModelFileSpec(
-                filename="nafnet-sidd-w32.onnx",
-                url="https://huggingface.co/tomfl/obscura-models/resolve/main/nafnet-sidd-w32.onnx",
-                size_mb=111.7,
-            ),
-        ],
-    ),
+    # --- Category 3: AI Denoise & Detail (Top 2 strongest models) ---
     "nafnet_sidd_w64": AIModelSpec(
         id="nafnet_sidd_w64",
         category="ai_denoise",
         name="NAFNet-SIDD Width-64 (Flagship)",
-        badge="Chất lượng tối đa (Nặng hơn)",
-        description="Phiên bản lớn nhất 446 MB cho ảnh tiệc tối nhiễu cực nặng; nên dùng khi có GPU rời 6GB+.",
+        badge="Khuyên dùng • Chất lượng tối đa",
+        description="Phiên bản mạnh nhất 446 MB cho ảnh tiệc tối & RAW ISO cao; khử nhiễu cảm biến sạch sâu trên GPU DirectX 12.",
         size_label="~446 MB",
         primary_file="NAFNet-SIDD-width64.onnx",
+        tier="recommended",
+        tier_reason="120.5ms/tile trên DirectML (15.6× nhanh hơn CPU), khử nhiễu cảm biến mạnh nhất.",
         files=[
             ModelFileSpec(
                 filename="NAFNet-SIDD-width64.onnx",
@@ -227,46 +192,16 @@ AI_MODELS: Dict[str, AIModelSpec] = {
             ),
         ],
     ),
-    "scunet_real_psnr": AIModelSpec(
-        id="scunet_real_psnr",
-        category="ai_denoise",
-        name="SCUNet Color Real PSNR",
-        badge="Swin-Conv • Mượt màu",
-        description="Kiến trúc lai Swin Transformer + CNN khử nhiễu hạt thực tế mượt mà.",
-        size_label="~68 MB",
-        primary_file="scunet_color_real_psnr.onnx",
-        files=[
-            ModelFileSpec(
-                filename="scunet_color_real_psnr.onnx",
-                url="https://huggingface.co/Heliosoph/scunet-onnx/resolve/main/scunet_color_real_psnr.onnx",
-                size_mb=68.0,
-            ),
-        ],
-    ),
-    "realesr_general_x4v3": AIModelSpec(
-        id="realesr_general_x4v3",
-        category="ai_denoise",
-        name="Real-ESRGAN General v3",
-        badge="Siêu nhẹ 5MB • Siêu nhanh",
-        description="Chỉ ~5 MB, chạy trong chớp mắt trên mọi máy tính (kể cả laptop mỏng nhẹ), vừa khử nhiễu nhẹ vừa tăng nét.",
-        size_label="~5 MB",
-        primary_file="realesr-general-x4v3.onnx",
-        files=[
-            ModelFileSpec(
-                filename="realesr-general-x4v3.onnx",
-                url="https://huggingface.co/Heliosoph/realesrgan-onnx/resolve/main/realesr-general-x4v3.onnx",
-                size_mb=4.8,
-            ),
-        ],
-    ),
     "restormer_real": AIModelSpec(
         id="restormer_real",
         category="ai_denoise",
         name="Restormer Transformer Restoration",
-        badge="Transformer • Phục hồi & Khử nhiễu",
+        badge="Transformer • Bảo toàn chi tiết",
         description="Mạng Transformer Restormer chuyên khử nhiễu cảm biến và giữ chi tiết cấu trúc tự nhiên cho ảnh thiếu sáng.",
         size_label="~102 MB",
         primary_file="restormer.onnx",
+        tier="specialized",
+        tier_reason="Transformer chuyên khử nhiễu bảo toàn chi tiết cấu trúc kiến trúc/vải.",
         files=[
             ModelFileSpec(
                 filename="restormer.onnx",
@@ -275,7 +210,7 @@ AI_MODELS: Dict[str, AIModelSpec] = {
             ),
         ],
     ),
-    # --- Category 4: AI Auto-Develop, IQA & Low-Light Curve ---
+    # --- Category 4: AI Auto-Develop, IQA & Low-Light Curve (Top 2 strongest models) ---
     "musiq_clipiqa_suite": AIModelSpec(
         id="musiq_clipiqa_suite",
         category="auto_develop_iqa",
@@ -284,6 +219,8 @@ AI_MODELS: Dict[str, AIModelSpec] = {
         description="Bộ 3 mô hình Neural ONNX: Google MUSIQ (chất lượng kỹ thuật), CLIP-IQA+ (thẩm mỹ nhiếp ảnh) và Zero-DCE++ (đo đường cong cứu sáng 2.5ms).",
         size_label="~255 MB",
         primary_file="musiq_model.onnx",
+        tier="recommended",
+        tier_reason="Bộ IQA chuẩn cho Balanced & Deep AI: MUSIQ (35.8ms CPU), CLIP-IQA+ (45.0ms CPU), Zero-DCE++ (2.96ms CPU).",
         files=[
             ModelFileSpec(
                 filename="zero_dce.onnx",
@@ -325,6 +262,8 @@ AI_MODELS: Dict[str, AIModelSpec] = {
         description="Mô hình Retinexformer Transformer tách thành phần chiếu sáng (Illumination) và phản xạ (Reflectance) cho ảnh thiếu sáng nặng.",
         size_label="~6.8 MB",
         primary_file="retinexformer.onnx",
+        tier="specialized",
+        tier_reason="74.1ms trên DirectML (12.6× nhanh hơn CPU); chuyên biệt cho ảnh thiếu sáng nặng.",
         files=[
             ModelFileSpec(
                 filename="retinexformer.onnx",
@@ -338,7 +277,7 @@ AI_MODELS: Dict[str, AIModelSpec] = {
 DEFAULT_ACTIVE_MODELS: Dict[str, str] = {
     "face_parsing": "bisenet_r34_v2",
     "face_restore": "restoreformer_pp",
-    "ai_denoise": "nafnet_sidd_w32",
+    "ai_denoise": "nafnet_sidd_w64",
     "auto_develop_iqa": "musiq_clipiqa_suite",
 }
 
@@ -353,6 +292,9 @@ class ModelManager:
         self._sessions: Dict[str, Any] = {}
         self._session_meta: Dict[str, Dict[str, Any]] = {}
         self._fallback_count = 0
+        self._consecutive_gpu_failures = 0
+        self._reevaluation_recommended = False
+        self._runtime_cpu_fallbacks: set[str] = set()
         self._active_models: Dict[str, str] = self._load_prefs()
 
     def _load_prefs(self) -> Dict[str, str]:
@@ -422,9 +364,11 @@ class ModelManager:
                 avg_ms = round(meta.get("total_ms", 0.0) / runs, 2) if runs > 0 else 0.0
                 sessions_info[fn] = {
                     "active_provider": meta.get("active_provider"),
+                    "policy_provider": meta.get("policy_provider"),
                     "providers": meta.get("providers", []),
                     "is_gpu": meta.get("active_provider") in ("DmlExecutionProvider", "CUDAExecutionProvider"),
                     "init_ms": meta.get("init_ms", 0.0),
+                    "warmup_ms": meta.get("warmup_ms", 0.0),
                     "runs": runs,
                     "avg_ms": avg_ms,
                     "last_used_ago_sec": round(max(0.0, time.time() - meta.get("last_used", time.time())), 1),
@@ -434,8 +378,15 @@ class ModelManager:
             "gpu": self.get_gpu_info(),
             "loaded_count": len(sessions_info),
             "fallback_count": self._fallback_count,
+            "consecutive_gpu_failures": self._consecutive_gpu_failures,
+            "reevaluation_recommended": self._reevaluation_recommended,
             "sessions": sessions_info,
         }
+
+    def clear_reevaluation_flag(self) -> None:
+        with self._lock:
+            self._consecutive_gpu_failures = 0
+            self._reevaluation_recommended = False
 
     def get_model_path(self, filename: str) -> Path:
         return self.models_dir / filename
@@ -455,9 +406,16 @@ class ModelManager:
         chosen = self._active_models.get(category)
         if chosen and self.is_model_installed(chosen):
             return chosen
-        for mid, spec in AI_MODELS.items():
-            if spec.category == category and self.is_model_installed(mid):
-                return mid
+        # Prefer recommended -> specialized -> legacy -> remove_candidate
+        tier_order = {"recommended": 0, "specialized": 1, "legacy": 2, "remove_candidate": 3}
+        candidates = [
+            (tier_order.get(spec.tier, 9), mid)
+            for mid, spec in AI_MODELS.items()
+            if spec.category == category and self.is_model_installed(mid)
+        ]
+        if candidates:
+            candidates.sort(key=lambda x: x[0])
+            return candidates[0][1]
         return None
 
     def set_active_model(self, category: str, model_id: str) -> Dict[str, str]:
@@ -480,10 +438,10 @@ class ModelManager:
         self,
         filename: str,
         *,
-        force_cpu: bool = False,
+        force_cpu: Optional[bool] = None,
         explicit_path: Optional[Path] = None,
     ) -> Optional[Any]:
-        """Thread-safe lazy ONNX session initializer with accurate provider reporting and CPU fallback."""
+        """Thread-safe lazy ONNX session initializer with benchmark-driven provider routing & CPU fallback."""
         if ort is None:
             return None
         path = explicit_path if explicit_path is not None else self.get_model_path(filename)
@@ -491,7 +449,10 @@ class ModelManager:
         if not path.exists() or path.stat().st_size < min_bytes:
             return None
 
-        cache_key = f"{filename}:cpu" if force_cpu else filename
+        policy = MODEL_PROVIDER_POLICY.get(filename, "directml")
+        use_cpu_only = ((policy == "cpu") or filename in self._runtime_cpu_fallbacks) if force_cpu is None else bool(force_cpu)
+        cache_key = f"{filename}:cpu" if use_cpu_only else filename
+
         with self._lock:
             if cache_key in self._sessions:
                 if cache_key in self._session_meta:
@@ -499,14 +460,19 @@ class ModelManager:
                 return self._sessions[cache_key]
 
             t0 = time.perf_counter()
+            try:
+                from core.memory_manager import memory_tracker
+                if memory_tracker.is_under_memory_pressure():
+                    self.unload_unused_sessions(max_idle_sec=300.0)
+            except Exception:
+                pass
             avail = ort.get_available_providers()
             sess_opts = ort.SessionOptions()
             sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
             chosen: List[Any] = []
-            want_gpu = not force_cpu
+            want_gpu = not use_cpu_only
             if want_gpu and "DmlExecutionProvider" in avail:
-                # DirectML requires sequential execution & disabled mem_pattern for peak speed and stability
                 sess_opts.enable_mem_pattern = False
                 sess_opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
                 chosen.append("DmlExecutionProvider")
@@ -520,6 +486,10 @@ class ModelManager:
                         },
                     )
                 )
+            else:
+                # Tuned intra-op threads for CPU sessions (MUSIQ, CLIP-IQA+, Zero-DCE++)
+                cpu_cnt = os.cpu_count() or 4
+                sess_opts.intra_op_num_threads = max(2, min(6, cpu_cnt // 2))
             chosen.append("CPUExecutionProvider")
 
             fell_back = False
@@ -545,9 +515,11 @@ class ModelManager:
             self._sessions[cache_key] = sess
             self._session_meta[cache_key] = {
                 "filename": filename,
+                "policy_provider": policy,
                 "active_provider": active_provider,
                 "providers": actual_providers,
                 "init_ms": init_ms,
+                "warmup_ms": 0.0,
                 "runs": 0,
                 "total_ms": 0.0,
                 "last_used": time.time(),
@@ -555,9 +527,72 @@ class ModelManager:
             }
             return sess
 
+    def run_onnx_inference(
+        self,
+        filename: str,
+        input_feed: Dict[str, np.ndarray],
+        output_names: Optional[List[str]] = None,
+        *,
+        explicit_path: Optional[Path] = None,
+    ) -> Any:
+        """Run through the shared session manager; retry a failed GPU session once on CPU.
+
+        OOM/device-lost recovery is model-local and sticky for this process so a
+        known-bad GPU session is not recreated on every photo. Editing data is
+        never changed by the retry.
+        """
+        session = self.get_onnx_session(filename, explicit_path=explicit_path)
+        if session is None:
+            raise RuntimeError(f"ONNX model is not installed or could not be loaded: {filename}")
+        t0 = time.perf_counter()
+        try:
+            result = session.run(output_names, input_feed)
+            self.record_inference(filename, (time.perf_counter() - t0) * 1000.0)
+            if self.get_session_provider(filename) in ("DmlExecutionProvider", "CUDAExecutionProvider"):
+                with self._lock:
+                    self._consecutive_gpu_failures = 0
+            return result
+        except Exception as exc:
+            provider = self.get_session_provider(filename)
+            is_gpu = provider in ("DmlExecutionProvider", "CUDAExecutionProvider")
+            if not is_gpu:
+                raise
+            self.unload_session(filename)
+            with self._lock:
+                self._runtime_cpu_fallbacks.add(filename)
+                self._fallback_count += 1
+                self._consecutive_gpu_failures += 1
+                if self._consecutive_gpu_failures >= 2:
+                    self._reevaluation_recommended = True
+                    try:
+                        from core.hardware_profiler import invalidate_hardware_cache
+                        invalidate_hardware_cache()
+                    except Exception:
+                        pass
+            cpu_session = self.get_onnx_session(filename, force_cpu=True, explicit_path=explicit_path)
+            if cpu_session is None:
+                raise RuntimeError(f"GPU inference failed and CPU fallback was unavailable for {filename}: {exc}") from exc
+            try:
+                result = cpu_session.run(output_names, input_feed)
+                self.record_inference(filename, (time.perf_counter() - t0) * 1000.0)
+                return result
+            except Exception as cpu_exc:
+                raise RuntimeError(f"GPU inference failed; CPU fallback also failed for {filename}: {cpu_exc}") from cpu_exc
+
+    def get_session_provider(self, filename: str) -> str:
+        """Return the actual active execution provider for a loaded model (never fabricated)."""
+        with self._lock:
+            for key in (filename, f"{filename}:cpu"):
+                meta = self._session_meta.get(key)
+                if meta is not None:
+                    return str(meta.get("active_provider", "CPUExecutionProvider"))
+        policy = MODEL_PROVIDER_POLICY.get(filename, "directml")
+        return "CPUExecutionProvider" if policy == "cpu" else "unloaded"
+
     def record_inference(self, filename: str, elapsed_ms: float) -> None:
         with self._lock:
-            meta = self._session_meta.get(filename)
+            key = filename if filename in self._session_meta else f"{filename}:cpu"
+            meta = self._session_meta.get(key)
             if meta is not None:
                 meta["runs"] = meta.get("runs", 0) + 1
                 meta["total_ms"] = meta.get("total_ms", 0.0) + float(elapsed_ms)
@@ -584,14 +619,16 @@ class ModelManager:
             sess.run(None, feed)
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             with self._lock:
-                if filename in self._session_meta:
-                    self._session_meta[filename]["warmed_up"] = True
-                    self._session_meta[filename]["last_used"] = time.time()
+                meta_key = filename if filename in self._session_meta else f"{filename}:cpu"
+                if meta_key in self._session_meta:
+                    self._session_meta[meta_key]["warmed_up"] = True
+                    self._session_meta[meta_key]["warmup_ms"] = elapsed_ms
+                    self._session_meta[meta_key]["last_used"] = time.time()
             return {
                 "ok": True,
                 "filename": filename,
                 "elapsed_ms": elapsed_ms,
-                "active_provider": self._session_meta.get(filename, {}).get("active_provider"),
+                "active_provider": self.get_session_provider(filename),
             }
         except Exception as e:
             return {"ok": False, "filename": filename, "reason": str(e)}
@@ -643,6 +680,9 @@ class ModelManager:
                     "badge": spec.badge,
                     "description": spec.description,
                     "size_label": spec.size_label,
+                    "tier": spec.tier,
+                    "tier_reason": spec.tier_reason,
+                    "provider_policy": MODEL_PROVIDER_POLICY.get(spec.primary_file, "directml"),
                     "installed": installed,
                     "selected": self._active_models.get(spec.category) == spec.id,
                     "status": status,

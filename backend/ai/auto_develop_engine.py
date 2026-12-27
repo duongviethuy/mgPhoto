@@ -19,6 +19,7 @@ import asyncio
 import math
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
@@ -37,6 +38,7 @@ from core.image_io import (
     load_image_rgb_float,
     load_image_with_profile,
 )
+from core.memory_manager import estimate_file_memory_bytes, memory_tracker
 from core.scheduler import scheduler
 from core.xmp_parser import HSL_CHANNELS, XMPPreset, preset_from_override
 
@@ -47,12 +49,116 @@ except ImportError:
 
 
 DEFAULT_WEIGHTS: Dict[str, float] = {
-    "technical": 0.30,
-    "aesthetic": 0.25,
+    "technical": 0.25,
+    "aesthetic": 0.22,
     "naturalColor": 0.20,
-    "exposureBalance": 0.15,
-    "detailPreservation": 0.10,
+    "exposureBalance": 0.18,
+    "detailPreservation": 0.15,
 }
+
+DEEP_AI_PRESETS: Dict[str, Dict[str, Any]] = {
+    "general_best": {
+        "label": "General Best Quality",
+        "description": "Cân bằng toàn diện kỹ thuật, thẩm mỹ, màu tự nhiên và chi tiết cho đa dạng thể loại ảnh.",
+        "weights": {
+            "technical": 0.25,
+            "aesthetic": 0.22,
+            "naturalColor": 0.20,
+            "exposureBalance": 0.18,
+            "detailPreservation": 0.15,
+        },
+        "mode_hint": "auto",
+    },
+    "portrait_quality": {
+        "label": "Portrait Quality",
+        "description": "Ưu tiên cao hơn cho độ chính xác tông da CIELAB, bảo toàn vùng sáng khuôn mặt và tránh gắt chi tiết.",
+        "weights": {
+            "technical": 0.20,
+            "aesthetic": 0.20,
+            "naturalColor": 0.30,
+            "exposureBalance": 0.18,
+            "detailPreservation": 0.12,
+        },
+        "mode_hint": "portrait",
+    },
+    "landscape_quality": {
+        "label": "Landscape Quality",
+        "description": "Ưu tiên dải động, tương phản micro-contrast, tách màu trời/cây và độ sắc nét chi tiết.",
+        "weights": {
+            "technical": 0.28,
+            "aesthetic": 0.26,
+            "naturalColor": 0.14,
+            "exposureBalance": 0.14,
+            "detailPreservation": 0.18,
+        },
+        "mode_hint": "landscape",
+    },
+    "low_light_recovery": {
+        "label": "Low-Light Recovery",
+        "description": "Ưu tiên nâng sáng vùng tối có kiểm soát, hạn chế bệt đen và phạt mạnh khuếch đại nhiễu ISO.",
+        "weights": {
+            "technical": 0.22,
+            "aesthetic": 0.16,
+            "naturalColor": 0.18,
+            "exposureBalance": 0.24,
+            "detailPreservation": 0.20,
+        },
+        "mode_hint": "auto",
+    },
+}
+
+
+@dataclass
+class DeepAIConfig:
+    quality_mode: str = "balanced"  # "quick" | "balanced" | "deep"
+    deep_preset: str = "general_best"
+    max_candidates: Optional[int] = None
+    refinement_rounds: Optional[int] = None
+    max_inference_time: Optional[float] = None  # seconds per image
+    early_stopping: bool = True
+    neural_scoring: Optional[bool] = None
+    preserve_original_if_worse: bool = True
+    max_concurrent_deep: int = 1
+
+    def resolved(self) -> "DeepAIConfig":
+        qm = (self.quality_mode or "balanced").strip().lower()
+        if qm not in ("quick", "balanced", "deep"):
+            raise ValueError(f"Invalid quality_mode '{self.quality_mode}'. Expected quick, balanced, or deep.")
+        dp = (self.deep_preset or "general_best").strip().lower()
+        if dp not in DEEP_AI_PRESETS:
+            raise ValueError(f"Invalid deep_preset '{self.deep_preset}'.")
+
+        defaults = {
+            "quick": (2, 0, 5.0, False),
+            "balanced": (6, 1, 12.0, True),
+            "deep": (10, 2, 25.0, True),
+        }
+        d_cands, d_rounds, d_time, d_neural = defaults[qm]
+
+        mc = d_cands if self.max_candidates is None else int(self.max_candidates)
+        rr = d_rounds if self.refinement_rounds is None else int(self.refinement_rounds)
+        mt = d_time if self.max_inference_time is None else float(self.max_inference_time)
+        ns = d_neural if self.neural_scoring is None else bool(self.neural_scoring)
+
+        if mc < 1 or mc > 16:
+            raise ValueError("max_candidates must be between 1 and 16.")
+        if rr < 0 or rr > 4:
+            raise ValueError("refinement_rounds must be between 0 and 4.")
+        if mt < 1.0 or mt > 120.0:
+            raise ValueError("max_inference_time must be between 1.0 and 120.0 seconds.")
+        conc = max(1, min(4, int(self.max_concurrent_deep)))
+
+        return DeepAIConfig(
+            quality_mode=qm,
+            deep_preset=dp,
+            max_candidates=mc,
+            refinement_rounds=rr,
+            max_inference_time=mt,
+            early_stopping=bool(self.early_stopping),
+            neural_scoring=ns,
+            preserve_original_if_worse=bool(self.preserve_original_if_worse),
+            max_concurrent_deep=conc,
+        )
 
 
 def _empty_hsl() -> Dict[str, float]:
@@ -150,28 +256,11 @@ def _params_to_xmp_preset(params: Dict[str, Any], preset_id: str) -> XMPPreset:
 
 class NeuralAutoDevelopEngine:
     def __init__(self) -> None:
-        self._cpu_sessions: Dict[str, Any] = {}
         self._session_lock = threading.Lock()
 
-    def _get_cpu_session(self, filename: str) -> Optional[Any]:
-        """Load 224x224 IQA Transformer models (MUSIQ, CLIP-IQA+) reliably on CPUExecutionProvider."""
-        if ort is None:
-            return None
-        path = model_manager.get_model_path(filename)
-        if not path.exists() or path.stat().st_size < 10_000:
-            return None
-        with self._session_lock:
-            if filename in self._cpu_sessions:
-                return self._cpu_sessions[filename]
-            try:
-                opts = ort.SessionOptions()
-                opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-                opts.intra_op_num_threads = max(1, min(4, scheduler.config.opencv_threads))
-                sess = ort.InferenceSession(str(path), sess_options=opts, providers=["CPUExecutionProvider"])
-                self._cpu_sessions[filename] = sess
-                return sess
-            except Exception:
-                return None
+    def _get_iqa_session(self, filename: str) -> Optional[Any]:
+        """Delegate MUSIQ & CLIP-IQA+ sessions to ModelManager (benchmark-verified CPU policy)."""
+        return model_manager.get_onnx_session(filename)
 
     def get_model_availability(self) -> Dict[str, Any]:
         musiq_ok = model_manager.get_model_path("musiq_model.onnx").exists() and (
@@ -192,13 +281,13 @@ class NeuralAutoDevelopEngine:
         gpu = model_manager.get_gpu_info()
         parts = []
         if musiq_ok:
-            parts.append("MUSIQ")
+            parts.append("MUSIQ (CPU)")
         if clipiqa_ok:
-            parts.append("CLIP-IQA+")
+            parts.append("CLIP-IQA+ (CPU)")
         if bisenet_ok:
-            parts.append("BiSeNet Skin")
+            parts.append("BiSeNet Skin (GPU)")
         if zdce_ok:
-            parts.append("Zero-DCE++")
+            parts.append("Zero-DCE++ (CPU)")
         label = " + ".join(parts) if parts else "Perceptual CV"
         return {
             "webgpuSupported": bool(gpu.get("dml_available") or gpu.get("cuda_available")),
@@ -210,53 +299,58 @@ class NeuralAutoDevelopEngine:
             "restormerLoaded": restormer_ok,
             "bisenetLoaded": bisenet_ok,
             "activeRuntimeLabel": label,
+            "iqaProvider": "CPUExecutionProvider" if (musiq_ok or clipiqa_ok) else "none",
         }
 
-    def run_neural_iqa(self, rgb_f32: np.ndarray) -> Tuple[Optional[float], Optional[float]]:
-        """Run real pretrained Google MUSIQ (0..100) and CLIP-IQA+ (0..100) on a 224x224 patch."""
+    def run_neural_iqa(self, rgb_f32: np.ndarray) -> Tuple[Optional[float], Optional[float], Dict[str, str]]:
+        """Run real pretrained Google MUSIQ (0..100) and CLIP-IQA+ (0..100) on a 224x224 patch.
+
+        Returns (musiq_score, clip_score, providers_used_map).
+        """
         r224 = cv2.resize(rgb_f32, (224, 224), interpolation=cv2.INTER_AREA)
+        providers_used: Dict[str, str] = {}
 
         musiq_score: Optional[float] = None
-        m_sess = self._get_cpu_session("musiq_model.onnx")
+        m_sess = self._get_iqa_session("musiq_model.onnx")
         if m_sess is not None:
             try:
                 x_m = ((r224 - 0.5) / 0.5).transpose(2, 0, 1)[None].astype(np.float32)
-                raw = float(m_sess.run(None, {m_sess.get_inputs()[0].name: x_m})[0].flatten()[0])
+                raw = float(model_manager.run_onnx_inference("musiq_model.onnx", {m_sess.get_inputs()[0].name: x_m})[0].flatten()[0])
                 if math.isfinite(raw):
                     musiq_score = float(np.clip(raw, 0.0, 100.0))
+                    providers_used["musiq_model.onnx"] = model_manager.get_session_provider("musiq_model.onnx")
             except Exception:
                 musiq_score = None
 
         clip_score: Optional[float] = None
-        c_sess = self._get_cpu_session("clipiqa_model.onnx")
+        c_sess = self._get_iqa_session("clipiqa_model.onnx")
         if c_sess is not None:
             try:
                 mean = np.array([0.48145466, 0.4578275, 0.40821073], dtype=np.float32)
                 std = np.array([0.26862954, 0.26130258, 0.27577711], dtype=np.float32)
                 x_c = ((r224 - mean) / std).transpose(2, 0, 1)[None].astype(np.float32)
-                raw = float(c_sess.run(None, {c_sess.get_inputs()[0].name: x_c})[0].flatten()[0])
+                raw = float(model_manager.run_onnx_inference("clipiqa_model.onnx", {c_sess.get_inputs()[0].name: x_c})[0].flatten()[0])
                 if math.isfinite(raw):
                     clip_score = float(np.clip(raw * 100.0, 0.0, 100.0))
+                    providers_used["clipiqa_model.onnx"] = model_manager.get_session_provider("clipiqa_model.onnx")
             except Exception:
                 clip_score = None
 
-        return musiq_score, clip_score
+        return musiq_score, clip_score, providers_used
 
     def estimate_zerodce_lift(self, rgb_f32: np.ndarray) -> float:
-        """Run Zero-DCE++ (DirectML GPU ~2.5ms) to measure neural low-light exposure lift in EV."""
+        """Run Zero-DCE++ (benchmark-verified CPU ~2.96ms, zero GPU queue wait) for low-light EV lift."""
         sess = model_manager.get_onnx_session("zero_dce.onnx")
         if sess is None:
             return 0.0
         try:
-            # Zero-DCE++ scale_factor=12 requires dims divisible by 12
             small = cv2.resize(rgb_f32, (240, 144), interpolation=cv2.INTER_AREA)
             inp = small.transpose(2, 0, 1)[None].astype(np.float32)
-            with scheduler.gpu_slot():
-                out = np.clip(
-                    sess.run(None, {sess.get_inputs()[0].name: inp})[0][0].transpose(1, 2, 0),
-                    0.0,
-                    1.0,
-                )
+            out = np.clip(
+                model_manager.run_onnx_inference("zero_dce.onnx", {sess.get_inputs()[0].name: inp})[0][0].transpose(1, 2, 0),
+                0.0,
+                1.0,
+            )
             m_in = float(np.median(0.2126 * small[..., 0] + 0.7152 * small[..., 1] + 0.0722 * small[..., 2]))
             m_out = float(np.median(0.2126 * out[..., 0] + 0.7152 * out[..., 1] + 0.0722 * out[..., 2]))
             if m_in > 0.03 and m_out > m_in:
@@ -781,6 +875,53 @@ class NeuralAutoDevelopEngine:
             out[hk] = {ch: round(float(src[hk].get(ch, 0.0)) * factor, 1) for ch in HSL_CHANNELS}
         return out
 
+    @staticmethod
+    def _clamp_params(p: Dict[str, Any]) -> Dict[str, Any]:
+        """Clamp all candidate parameters to safe, natural artistic bounds."""
+        out = dict(p)
+        out["exposure"] = round(float(np.clip(out.get("exposure", 0.0), -1.65, 1.65)), 2)
+        for k, lo, hi in (
+            ("contrast", -45.0, 45.0),
+            ("highlights", -75.0, 45.0),
+            ("shadows", -45.0, 70.0),
+            ("whites", -45.0, 45.0),
+            ("blacks", -45.0, 35.0),
+            ("temp", -40.0, 40.0),
+            ("tint", -30.0, 30.0),
+            ("vibrance", -30.0, 40.0),
+            ("saturation", -25.0, 25.0),
+            ("texture", -20.0, 30.0),
+            ("clarity", -20.0, 30.0),
+            ("dehaze", -10.0, 40.0),
+            ("sharpness", 0.0, 55.0),
+            ("luminance_smoothing", 0.0, 50.0),
+            ("color_noise_reduction", 0.0, 40.0),
+        ):
+            out[k] = round(float(np.clip(out.get(k, 0.0), lo, hi)), 1)
+        for hk in ("hsl_hue", "hsl_sat", "hsl_lum"):
+            out[hk] = {
+                ch: round(float(np.clip(out.get(hk, {}).get(ch, 0.0), -40.0, 40.0)), 1)
+                for ch in HSL_CHANNELS
+            }
+        return out
+
+    @staticmethod
+    def _param_distance(a: Dict[str, Any], b: Dict[str, Any]) -> float:
+        """Normalized L1 distance between two parameter sets to avoid near-duplicate candidates."""
+        d = abs(float(a.get("exposure", 0.0)) - float(b.get("exposure", 0.0))) / 0.35
+        for k, scale in (
+            ("contrast", 15.0),
+            ("highlights", 20.0),
+            ("shadows", 20.0),
+            ("blacks", 15.0),
+            ("temp", 12.0),
+            ("tint", 10.0),
+            ("vibrance", 15.0),
+            ("dehaze", 12.0),
+        ):
+            d += abs(float(a.get(k, 0.0)) - float(b.get(k, 0.0))) / scale
+        return d
+
     def evaluate_candidate(
         self,
         rgb_f32: np.ndarray,
@@ -789,29 +930,48 @@ class NeuralAutoDevelopEngine:
         face_boxes_mask: Optional[np.ndarray],
         weights: Dict[str, float],
         run_neural: bool = True,
-    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    ) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, str]]:
+        """Compute explicit 0..100 normalized composite quality score with configurable weights.
+
+        Sub-scores (all normalized to [0, 100]):
+          - technical:          MUSIQ (52%) + CV dynamic range, black anchor, haze penalty (48%)
+          - aesthetic:          CLIP-IQA+ (55%) + CV contrast & saturation harmony (45%)
+          - naturalColor:       BiSeNet skin CIELAB fidelity + neutral WB + oversaturation guard
+          - exposureBalance:    Target skin/midtone L* + highlight clipping & shadow crushing penalties
+          - detailPreservation: Sharpness retention ratio + noise amplification & over-sharpening penalty
+        """
         m = self.extract_scene_metrics(rgb_f32, skin_mask=skin_mask, face_boxes_mask=face_boxes_mask)
 
-        musiq_score, clip_score = self.run_neural_iqa(rgb_f32) if run_neural else (None, None)
+        musiq_score, clip_score, providers_used = (
+            self.run_neural_iqa(rgb_f32) if run_neural else (None, None, {})
+        )
 
-        # 1. Technical Quality (30%): Google MUSIQ + black/white dynamic range + anti-haze clarity
+        # 1. Technical Quality (0..100)
         dyn_term = float(np.clip((m["dynamicRange"] / 0.88) * 100.0, 20.0, 100.0))
         black_anchor_term = float(np.clip(100.0 - max(0.0, m["p2"] - 0.038) * 520.0, 30.0, 100.0))
         haze_penalty = float(np.clip(max(0.0, m["hazeScore"] - 0.075) * 210.0, 0.0, 35.0))
-        cv_tech = float(np.clip(dyn_term * 0.45 + black_anchor_term * 0.35 + min(95.0, m["sharpnessScore"] * 1.25) * 0.20 - haze_penalty, 0.0, 100.0))
+        cv_tech = float(
+            np.clip(
+                dyn_term * 0.45
+                + black_anchor_term * 0.35
+                + min(95.0, m["sharpnessScore"] * 1.25) * 0.20
+                - haze_penalty,
+                0.0,
+                100.0,
+            )
+        )
         technical = (cv_tech * 0.48 + musiq_score * 0.52) if musiq_score is not None else cv_tech
 
-        # 2. Aesthetic Quality (25%): CLIP-IQA+ + studio micro-contrast & color richness
+        # 2. Aesthetic Quality (0..100)
         contrast_harmony = float(np.clip(100.0 - abs(m["contrastRMS"] - 0.255) * 260.0, 25.0, 100.0))
         sat_harmony = float(np.clip(100.0 - abs(m["meanSaturation"] - 0.35) * 195.0, 20.0, 100.0))
         cv_aesth = float(np.clip(contrast_harmony * 0.55 + sat_harmony * 0.45, 0.0, 100.0))
         aesthetic = (cv_aesth * 0.45 + clip_score * 0.55) if clip_score is not None else cv_aesth
 
-        # 3. Natural Color & True Face Skin Reproduction (20%)
+        # 3. Natural Color & True Face Skin Consistency (0..100)
         wb_err = math.hypot(m["labACast"] - 0.8, m["labBCast"] - 1.5)
         wb_term = float(np.clip(100.0 - wb_err * 3.8, 20.0, 100.0))
         if m["skinLabL"] is not None and m["skinLabB"] is not None and m["skinLabA"] is not None:
-            # Ideal natural studio portrait skin: L*=66.5, a*=13.5, b*=15.5
             skin_color_err = math.hypot(m["skinLabA"] - 13.5, m["skinLabB"] - 15.5)
             skin_term = float(np.clip(100.0 - skin_color_err * 3.4, 15.0, 100.0))
             natural_color = skin_term * 0.68 + wb_term * 0.32
@@ -820,7 +980,7 @@ class NeuralAutoDevelopEngine:
         if m["meanSaturation"] > 0.56:
             natural_color = max(0.0, natural_color - (m["meanSaturation"] - 0.56) * 180.0)
 
-        # 4. Exposure & Clipping Balance (15%)
+        # 4. Exposure & Clipping Balance (0..100)
         if m["skinLabL"] is not None:
             exp_err = abs(m["skinLabL"] - 66.5) / 100.0
         else:
@@ -830,14 +990,16 @@ class NeuralAutoDevelopEngine:
         crush_pen = float(np.clip(max(0.0, m["shadowCrushPct"] - 4.5) * 3.5, 0.0, 35.0))
         exposure_balance = float(np.clip(exp_term - clip_pen - crush_pen, 0.0, 100.0))
 
-        # 5. Detail Preservation (10%)
+        # 5. Detail Preservation & Noise/Artifact Penalty (0..100)
         orig_sharp = max(5.0, orig_metrics["sharpnessScore"])
         ratio = m["sharpnessScore"] / orig_sharp
         detail_pres = 86.0 + min(12.0, (ratio - 1.0) * 32.0)
         if ratio < 0.85:
             detail_pres -= (0.85 - ratio) * 110.0
-        elif ratio > 1.60:
-            detail_pres -= (ratio - 1.60) * 75.0
+        elif ratio > 1.55:
+            detail_pres -= (ratio - 1.55) * 85.0  # Over-sharpening / halo artifact guard
+        noise_increase = max(0.0, m["noiseScore"] - orig_metrics.get("noiseScore", 0.0) - 4.0)
+        detail_pres -= min(28.0, noise_increase * 1.4)
         detail_pres = float(np.clip(detail_pres, 15.0, 100.0))
 
         w_sum = sum(weights.values()) or 1.0
@@ -849,7 +1011,8 @@ class NeuralAutoDevelopEngine:
             + detail_pres * weights["detailPreservation"]
         ) / w_sum
 
-        backend_tag = "onnx-webgpu" if (musiq_score is not None or clip_score is not None) else "perceptual-cv"
+        # Accurate backend tag: MUSIQ & CLIP-IQA+ run on CPUExecutionProvider (never claim WebGPU!)
+        backend_tag = "onnx-cpu" if (musiq_score is not None or clip_score is not None) else "perceptual-cv"
         score = {
             "technical": round(technical, 1),
             "aesthetic": round(aesthetic, 1),
@@ -861,7 +1024,7 @@ class NeuralAutoDevelopEngine:
             "musiqScore": round(musiq_score, 1) if musiq_score is not None else None,
             "qAlignScore": round(clip_score, 1) if clip_score is not None else None,
         }
-        return score, m
+        return score, m, providers_used
 
     def compute_reference_metrics(self, reference_path: Optional[str]) -> Optional[Dict[str, Any]]:
         """Decode and analyze the reference photo ONCE per batch using the AI_ANALYSIS RAW profile."""
@@ -879,41 +1042,202 @@ class NeuralAutoDevelopEngine:
         ref_analysis, _, _ = self.analyze_scene(ref_res.image, file_identity=ref_fid)
         return ref_analysis["metrics"]
 
-    def _build_adaptive_candidates(
+    def _build_diverse_candidates(
         self,
         base_pred: Dict[str, Any],
         analysis: Dict[str, Any],
-        fast_batch: bool,
+        cfg: DeepAIConfig,
     ) -> List[Tuple[str, Dict[str, Any]]]:
-        """Adaptive candidate generation: fewer candidates for clean images, targeted ones for tricky scenes."""
+        """Stage 2: Generate genuinely distinct, bounded editing strategies (deduplicated)."""
         issues = set(analysis.get("issues", []))
-        if fast_batch:
-            if not issues:
-                return [("Chuẩn Studio (100%)", base_pred)]
-            cands = [
-                ("Chuẩn Studio (100%)", base_pred),
-                ("Tự nhiên (82%)", self.scale_params(base_pred, 0.82)),
-            ]
-            if "backlit" in issues or "dim_skin" in issues:
-                cand_lift = self.scale_params(base_pred, 0.94)
-                cand_lift["highlights"] = min(base_pred["highlights"] - 8.0, -24.0)
-                cand_lift["hsl_lum"]["Orange"] = min(20.0, base_pred["hsl_lum"]["Orange"] + 3.0)
-                cands.append(("Sáng mặt giữ nền", cand_lift))
-            return cands
+        has_portrait = analysis.get("faceCount", 0) > 0
+        max_c = int(cfg.max_candidates or 6)
 
-        cand_pop = self.scale_params(base_pred, 1.18)
-        cand_pop["highlights"] = min(cand_pop["highlights"], -24.0)
+        if cfg.quality_mode == "quick":
+            raw_pool: List[Tuple[str, Dict[str, Any]]] = [("Chuẩn Studio (100%)", base_pred)]
+            if issues or max_c >= 2:
+                raw_pool.append(("Tự nhiên (82%)", self.scale_params(base_pred, 0.82)))
+            if ("backlit" in issues or "dim_skin" in issues) and max_c >= 3:
+                c_lift = self.scale_params(base_pred, 0.94)
+                c_lift["highlights"] = min(base_pred["highlights"] - 8.0, -24.0)
+                c_lift["hsl_lum"]["Orange"] = min(20.0, base_pred["hsl_lum"]["Orange"] + 3.0)
+                raw_pool.append(("Sáng mặt giữ nền", c_lift))
+            return [(lbl, self._clamp_params(p)) for lbl, p in raw_pool[:max_c]]
 
-        cand_skin_safe = self.scale_params(base_pred, 0.92)
-        cand_skin_safe["highlights"] = min(base_pred["highlights"] - 10.0, -22.0)
-        cand_skin_safe["hsl_lum"]["Orange"] = min(20.0, base_pred["hsl_lum"]["Orange"] + 4.0)
-
-        return [
-            ("Đề xuất chính (100%)", base_pred),
-            ("Tự nhiên dịu mắt (78%)", self.scale_params(base_pred, 0.78)),
-            ("Trong trẻo & Sáng mặt", cand_skin_safe),
-            ("Nổi khối Studio (118%)", cand_pop),
+        # Full multi-strategy candidate bank for Balanced (6) and Deep AI (8..16)
+        pool: List[Tuple[str, Dict[str, Any]]] = [
+            ("Đề xuất chuẩn Studio", dict(base_pred)),
+            ("Tự nhiên dịu mắt (76%)", self.scale_params(base_pred, 0.76)),
         ]
+
+        # Strategy 3: Highlight recovery & white dress/shirt protection
+        c_hl = self.scale_params(base_pred, 0.96)
+        c_hl["highlights"] = base_pred["highlights"] - 18.0
+        c_hl["whites"] = base_pred["whites"] - 8.0
+        c_hl["exposure"] = base_pred["exposure"] - 0.12
+        pool.append(("Bảo toàn vùng sáng (Highlight Safe)", c_hl))
+
+        # Strategy 4: Shadow & Backlight recovery
+        c_sh = self.scale_params(base_pred, 1.0)
+        c_sh["shadows"] = base_pred["shadows"] + 18.0
+        c_sh["blacks"] = base_pred["blacks"] + 4.0
+        c_sh["exposure"] = base_pred["exposure"] + 0.16
+        c_sh["highlights"] = min(base_pred["highlights"] - 10.0, -24.0)
+        pool.append(("Cứu vùng tối & Ngược sáng", c_sh))
+
+        # Strategy 5: Portrait Skin-First Glow
+        c_skin = self.scale_params(base_pred, 0.92)
+        c_skin["clarity"] = min(0.0, base_pred["clarity"] - 6.0)
+        c_skin["hsl_lum"]["Orange"] = base_pred["hsl_lum"]["Orange"] + (6.0 if has_portrait else 2.0)
+        c_skin["hsl_sat"]["Orange"] = base_pred["hsl_sat"]["Orange"] - 4.0
+        c_skin["tint"] = base_pred["tint"] + 2.5
+        pool.append(("Trong trẻo & Sáng da mặt", c_skin))
+
+        # Strategy 6: Clean Neutral White Balance
+        c_wb = self.scale_params(base_pred, 0.94)
+        c_wb["temp"] = base_pred["temp"] * 1.25 - 4.0
+        c_wb["tint"] = base_pred["tint"] * 1.15
+        c_wb["hsl_sat"]["Yellow"] = base_pred["hsl_sat"]["Yellow"] - 10.0
+        pool.append(("Cân bằng trắng trong sạch", c_wb))
+
+        # Strategy 7: Crisp Filmic S-Curve Contrast
+        c_pop = self.scale_params(base_pred, 1.16)
+        c_pop["contrast"] = base_pred["contrast"] + 10.0
+        c_pop["blacks"] = base_pred["blacks"] - 7.0
+        c_pop["dehaze"] = base_pred["dehaze"] + 6.0
+        c_pop["highlights"] = min(c_pop["highlights"], -24.0)
+        pool.append(("Nổi khối Studio (S-Curve)", c_pop))
+
+        # Strategy 8: Rich Color Separation
+        c_col = self.scale_params(base_pred, 1.02)
+        c_col["vibrance"] = base_pred["vibrance"] + 10.0
+        c_col["saturation"] = base_pred["saturation"] + 4.0
+        c_col["hsl_sat"]["Blue"] = base_pred["hsl_sat"]["Blue"] + 8.0
+        c_col["hsl_lum"]["Blue"] = base_pred["hsl_lum"]["Blue"] - 6.0
+        pool.append(("Tách màu sống động", c_col))
+
+        # Strategy 9: Low-Noise Detail Safe (especially strong for noisy/low-light RAW)
+        c_nr = self.scale_params(base_pred, 0.88)
+        c_nr["sharpness"] = max(8.0, base_pred["sharpness"] - 10.0)
+        c_nr["clarity"] = min(2.0, base_pred["clarity"] - 4.0)
+        c_nr["luminance_smoothing"] = max(14.0, base_pred["luminance_smoothing"] + 12.0)
+        c_nr["color_noise_reduction"] = max(20.0, base_pred["color_noise_reduction"] + 8.0)
+        pool.append(("Bảo toàn chi tiết & Giảm nhiễu", c_nr))
+
+        # Strategy 10: Warm Golden Studio
+        c_warm = self.scale_params(base_pred, 0.96)
+        c_warm["temp"] = base_pred["temp"] + 8.0
+        c_warm["tint"] = base_pred["tint"] + 2.0
+        c_warm["shadows"] = base_pred["shadows"] + 8.0
+        pool.append(("Ấm áp tự nhiên (Warm Studio)", c_warm))
+
+        # Strategy 11: Cool Editorial Clean
+        c_cool = self.scale_params(base_pred, 0.96)
+        c_cool["temp"] = base_pred["temp"] - 8.0
+        c_cool["contrast"] = base_pred["contrast"] + 6.0
+        c_cool["dehaze"] = base_pred["dehaze"] + 5.0
+        pool.append(("Mát trong Editorial", c_cool))
+
+        # Strategy 12: High Dynamic Range Balance
+        c_hdr = self.scale_params(base_pred, 1.05)
+        c_hdr["highlights"] = base_pred["highlights"] - 24.0
+        c_hdr["shadows"] = base_pred["shadows"] + 22.0
+        c_hdr["dehaze"] = base_pred["dehaze"] + 8.0
+        c_hdr["clarity"] = base_pred["clarity"] + 6.0
+        pool.append(("Cân bằng dải động rộng (HDR)", c_hdr))
+
+        # Strategy 13..16: Subtle conservative & targeted dynamic range variants when max_candidates > 12
+        c_soft = self.scale_params(base_pred, 0.58)
+        pool.append(("Nhẹ nhàng nguyên bản (58%)", c_soft))
+
+        c_bright = self.scale_params(base_pred, 1.0)
+        c_bright["exposure"] = base_pred["exposure"] + 0.24
+        c_bright["highlights"] = base_pred["highlights"] - 14.0
+        pool.append(("Sáng thoáng Airy", c_bright))
+
+        c_moody = self.scale_params(base_pred, 1.0)
+        c_moody["exposure"] = base_pred["exposure"] - 0.20
+        c_moody["blacks"] = base_pred["blacks"] - 10.0
+        c_moody["contrast"] = base_pred["contrast"] + 8.0
+        pool.append(("Tương phản sâu Moody", c_moody))
+
+        c_crisp = self.scale_params(base_pred, 1.08)
+        c_crisp["texture"] = base_pred["texture"] + 10.0
+        c_crisp["sharpness"] = base_pred["sharpness"] + 8.0
+        pool.append(("Tăng độ nổi chi tiết (Micro-Detail)", c_crisp))
+
+        # Deduplicate near-identical candidates while preserving strategy diversity
+        deduped: List[Tuple[str, Dict[str, Any]]] = []
+        for lbl, cand in pool:
+            clamped = self._clamp_params(cand)
+            if any(self._param_distance(clamped, existing) < 0.35 for _, existing in deduped):
+                continue
+            deduped.append((lbl, clamped))
+            if len(deduped) >= max_c:
+                break
+        return deduped
+
+    def _build_refinement_variants(
+        self,
+        winner: Dict[str, Any],
+        round_idx: int,
+    ) -> List[Tuple[str, Dict[str, Any]]]:
+        """Stage 4: Generate small decaying-step perturbations around the current winning candidate."""
+        decay = 1.0 / (1.0 + 0.55 * round_idx)
+        ev_step = round(0.12 * decay, 2)
+        tone_step = round(10.0 * decay, 1)
+        wb_step = round(6.0 * decay, 1)
+
+        variants: List[Tuple[str, Dict[str, Any]]] = []
+        deltas = [
+            (f"Tinh chỉnh R{round_idx + 1} (+Sáng)", {"exposure": ev_step, "highlights": -tone_step * 0.5}),
+            (f"Tinh chỉnh R{round_idx + 1} (-Sáng)", {"exposure": -ev_step, "shadows": tone_step * 0.5}),
+            (f"Tinh chỉnh R{round_idx + 1} (Nén sáng/Nâng tối)", {"highlights": -tone_step, "shadows": tone_step}),
+            (f"Tinh chỉnh R{round_idx + 1} (Ấm hơn)", {"temp": wb_step, "vibrance": tone_step * 0.4}),
+            (f"Tinh chỉnh R{round_idx + 1} (Mát sạch)", {"temp": -wb_step, "contrast": tone_step * 0.5}),
+        ]
+        for lbl, patch in deltas:
+            v = self.scale_params(winner, 1.0)
+            for k, d in patch.items():
+                v[k] = float(v.get(k, 0.0)) + d
+            variants.append((lbl, self._clamp_params(v)))
+
+        # Also test a gentle 90% damping blend toward original to prevent over-editing
+        variants.append((f"Tinh chỉnh R{round_idx + 1} (Dịu 90%)", self._clamp_params(self.scale_params(winner, 0.90))))
+        return variants
+
+    @staticmethod
+    def _validate_candidate(
+        c_metrics: Dict[str, Any],
+        orig_metrics: Dict[str, Any],
+    ) -> Optional[str]:
+        """Stage 5: Final quality & artifact validation guardrails."""
+        if (
+            c_metrics["highlightClipPct"] > orig_metrics["highlightClipPct"] + 5.5
+            and c_metrics["highlightClipPct"] > 7.5
+        ):
+            return "Cháy sáng áo trắng / vùng sáng"
+        if (
+            c_metrics["shadowCrushPct"] > orig_metrics["shadowCrushPct"] + 8.0
+            and c_metrics["shadowCrushPct"] > 13.0
+        ):
+            return "Bệt vùng tối"
+        if (
+            orig_metrics.get("skinLabA") is not None
+            and c_metrics.get("skinLabA") is not None
+            and orig_metrics.get("skinLabB") is not None
+            and c_metrics.get("skinLabB") is not None
+        ):
+            skin_shift = math.hypot(
+                c_metrics["skinLabA"] - orig_metrics["skinLabA"],
+                c_metrics["skinLabB"] - orig_metrics["skinLabB"],
+            )
+            if skin_shift > 14.0:
+                return "Lệch màu da quá mức"
+        orig_sharp = max(5.0, orig_metrics.get("sharpnessScore", 10.0))
+        if c_metrics.get("sharpnessScore", 0.0) / orig_sharp > 1.75:
+            return "Tăng nét quá mức (artifact)"
+        return None
 
     def auto_develop_photo(
         self,
@@ -924,17 +1248,69 @@ class NeuralAutoDevelopEngine:
         reference_path: Optional[str] = None,
         fast_batch: bool = False,
         *,
+        quality_mode: Optional[str] = None,
+        deep_preset: str = "general_best",
+        max_candidates: Optional[int] = None,
+        refinement_rounds: Optional[int] = None,
+        max_inference_time: Optional[float] = None,
+        early_stopping: bool = True,
+        neural_scoring: Optional[bool] = None,
+        preserve_original_if_worse: bool = True,
         precomputed_ref_metrics: Optional[Dict[str, Any]] = None,
         predecoded_rgb: Optional[np.ndarray] = None,
         base_xmp_params: Optional[Dict[str, Any]] = None,
+        cancel_event: Optional[threading.Event] = None,
+        stage_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
-        t0 = time.perf_counter()
-        eff_weights = dict(DEFAULT_WEIGHTS)
+        t_total = time.perf_counter()
+
+        # Backward-compatible mode resolution: explicit quality_mode NEVER gets downgraded by fast_batch!
+        eff_qm = quality_mode if quality_mode is not None else ("quick" if fast_batch else "balanced")
+        cfg = DeepAIConfig(
+            quality_mode=eff_qm,
+            deep_preset=deep_preset,
+            max_candidates=max_candidates,
+            refinement_rounds=refinement_rounds,
+            max_inference_time=max_inference_time,
+            early_stopping=early_stopping,
+            neural_scoring=neural_scoring,
+            preserve_original_if_worse=preserve_original_if_worse,
+        ).resolved()
+
+        preset_info = DEEP_AI_PRESETS[cfg.deep_preset]
+        eff_weights = dict(preset_info["weights"])
         if weights:
             for k in eff_weights:
                 if k in weights:
                     eff_weights[k] = float(weights[k])
 
+        eff_style_mode = mode
+        if eff_style_mode == "auto" and cfg.deep_preset != "general_best":
+            eff_style_mode = preset_info.get("mode_hint", "auto")
+
+        stage_timings: Dict[str, float] = {
+            "understanding_ms": 0.0,
+            "candidate_generation_ms": 0.0,
+            "perceptual_evaluation_ms": 0.0,
+            "refinement_ms": 0.0,
+            "validation_ms": 0.0,
+        }
+        providers_used: Dict[str, str] = {}
+        models_used: List[str] = []
+        inference_count = 0
+        max_inferences = 32 if cfg.quality_mode == "deep" else (12 if cfg.quality_mode == "balanced" else 4)
+        stop_reason = "completed"
+
+        def _notify(stage: str, extra: Optional[Dict[str, Any]] = None) -> None:
+            if stage_callback:
+                stage_callback(stage, extra or {})
+
+        def _time_exceeded() -> bool:
+            return (time.perf_counter() - t_total) >= float(cfg.max_inference_time or 25.0)
+
+        # ---- STAGE 1: IMAGE UNDERSTANDING ----
+        t1 = time.perf_counter()
+        _notify("analyzing_image", {"quality_mode": cfg.quality_mode})
         fid = FileIdentity.from_path(image_path)
         if predecoded_rgb is not None:
             rgb = predecoded_rgb
@@ -942,14 +1318,14 @@ class NeuralAutoDevelopEngine:
             decoded = load_image_with_profile(
                 image_path,
                 profile=RawDecodeProfile.AI_ANALYSIS,
-                target_size=420,
+                target_size=480 if cfg.quality_mode == "deep" else 420,
                 output_bit_depth=32,
                 quality_mode=RawQualityMode.BALANCED,
                 use_cache=True,
+                cancel_event=cancel_event,
             )
             rgb = decoded.image
 
-        # Evaluate on the same base preset/adjustment state used by final rendering when provided
         eval_base_rgb = rgb
         if base_xmp_params is not None:
             try:
@@ -962,38 +1338,59 @@ class NeuralAutoDevelopEngine:
             eval_base_rgb,
             file_identity=fid if base_xmp_params is None else None,
         )
+        if analysis["faceCount"] > 0:
+            models_used.append("retinaface_10g+yoloface_8n")
+            providers_used["face_detector"] = model_manager.get_session_provider("retinaface_10g.onnx")
+            if skin_mask is not None:
+                models_used.append("bisenet_r34_v2")
+                providers_used["bisenet"] = model_manager.get_session_provider("resnet34_v2.onnx")
 
         ref_metrics = precomputed_ref_metrics
         if ref_metrics is None and reference_path and Path(reference_path).exists():
             ref_metrics = self.compute_reference_metrics(reference_path)
 
-        orig_score, _ = self.evaluate_candidate(
+        use_neural = bool(cfg.neural_scoring)
+        orig_score, _, orig_provs = self.evaluate_candidate(
             eval_base_rgb,
             analysis["metrics"],
             skin_mask,
             face_boxes_mask,
             eff_weights,
-            run_neural=not fast_batch,
+            run_neural=use_neural,
         )
+        if use_neural and orig_provs:
+            inference_count += 1
+            providers_used.update(orig_provs)
+        stage_timings["understanding_ms"] = round((time.perf_counter() - t1) * 1000.0, 1)
 
+        # ---- STAGE 2: CANDIDATE GENERATION ----
+        t2 = time.perf_counter()
+        _notify("generating_candidates", {"max_candidates": cfg.max_candidates})
         base_pred = self.predict_base_params(
             analysis,
             eval_base_rgb,
-            mode=mode,
+            mode=eff_style_mode,
             custom_prefs=custom_prefs,
             reference_metrics=ref_metrics,
         )
+        candidate_specs = self._build_diverse_candidates(base_pred, analysis, cfg)
+        stage_timings["candidate_generation_ms"] = round((time.perf_counter() - t2) * 1000.0, 1)
 
-        candidate_specs = self._build_adaptive_candidates(base_pred, analysis, fast_batch)
-
-        # Stage 1: Fast perceptual render & screening of candidates,
-        # Stage 2: Full Google MUSIQ + CLIP-IQA+ neural verification on top 2 candidates!
+        # ---- STAGE 3: PERCEPTUAL EVALUATION (Fast Screen + Neural MUSIQ/CLIP-IQA+) ----
+        t3 = time.perf_counter()
+        _notify(
+            "neural_scoring" if use_neural else "evaluating_candidates",
+            {"candidate_count": len(candidate_specs), "neural_scoring": use_neural},
+        )
         prelim: List[Tuple[str, Dict[str, Any], np.ndarray, Dict[str, Any], Dict[str, Any]]] = []
         uid = str(time.perf_counter_ns())
         for idx, (label, c_params) in enumerate(candidate_specs):
+            if cancel_event is not None and cancel_event.is_set():
+                stop_reason = "cancelled"
+                break
             preset_obj = _params_to_xmp_preset(c_params, f"cand_{uid}_{idx}")
             rendered = apply_xmp_preset_only(eval_base_rgb, preset_obj)
-            c_score_fast, c_metrics = self.evaluate_candidate(
+            c_score_fast, c_metrics, _ = self.evaluate_candidate(
                 rendered,
                 analysis["metrics"],
                 skin_mask,
@@ -1003,13 +1400,28 @@ class NeuralAutoDevelopEngine:
             )
             prelim.append((label, c_params, rendered, c_score_fast, c_metrics))
 
+        if not prelim:
+            # Cancelled before any candidate rendered
+            prelim.append(("Gốc", create_neutral_params(), eval_base_rgb, orig_score, analysis["metrics"]))
+
         prelim.sort(key=lambda x: x[3]["total"], reverse=True)
 
+        neural_top_k = (
+            min(len(prelim), 6 if cfg.quality_mode == "deep" else 3) if use_neural else 0
+        )
         evaluated: List[Dict[str, Any]] = []
-        top_subset = prelim if fast_batch else prelim[:2]
-        for label, c_params, rendered, c_score_fast, c_metrics in top_subset:
-            if not fast_batch:
-                c_score, c_metrics = self.evaluate_candidate(
+        for idx, (label, c_params, rendered, c_score_fast, c_metrics) in enumerate(prelim):
+            if cancel_event is not None and cancel_event.is_set():
+                stop_reason = "cancelled"
+                break
+            should_score_neural = (
+                use_neural
+                and idx < neural_top_k
+                and inference_count < max_inferences
+                and not _time_exceeded()
+            )
+            if should_score_neural:
+                c_score, c_metrics, provs = self.evaluate_candidate(
                     rendered,
                     analysis["metrics"],
                     skin_mask,
@@ -1017,54 +1429,168 @@ class NeuralAutoDevelopEngine:
                     eff_weights,
                     run_neural=True,
                 )
+                inference_count += 1
+                providers_used.update(provs)
             else:
                 c_score = c_score_fast
 
-            rejected: Optional[str] = None
-            if (
-                c_metrics["highlightClipPct"] > analysis["metrics"]["highlightClipPct"] + 5.5
-                and c_metrics["highlightClipPct"] > 7.5
-            ):
-                rejected = "Cháy sáng áo trắng / vùng sáng"
-            elif (
-                c_metrics["shadowCrushPct"] > analysis["metrics"]["shadowCrushPct"] + 8.0
-                and c_metrics["shadowCrushPct"] > 13.0
-            ):
-                rejected = "Bệt vùng tối"
-
+            rejected = self._validate_candidate(c_metrics, analysis["metrics"])
             evaluated.append(
                 {
                     "label": label,
                     "params": c_params,
                     "score": c_score,
+                    "metrics": c_metrics,
                     "rejectedReason": rejected,
+                    "round": 0,
+                }
+            )
+        # Release intermediate rendered candidate arrays immediately
+        del prelim
+        stage_timings["perceptual_evaluation_ms"] = round((time.perf_counter() - t3) * 1000.0, 1)
+
+        if not evaluated:
+            evaluated.append(
+                {
+                    "label": "Giữ ảnh gốc (Đã hủy)",
+                    "params": create_neutral_params(),
+                    "score": orig_score,
+                    "metrics": analysis["metrics"],
+                    "rejectedReason": None,
+                    "round": 0,
                 }
             )
 
-        valid = [c for c in evaluated if not c["rejectedReason"]]
-        pool = valid if valid else evaluated
-        pool.sort(key=lambda c: c["score"]["total"], reverse=True)
-        best = pool[0]
+        def _pick_best(items: List[Dict[str, Any]]) -> Dict[str, Any]:
+            valid = [c for c in items if not c["rejectedReason"]]
+            pool = valid if valid else items
+            pool.sort(key=lambda c: c["score"]["total"], reverse=True)
+            return pool[0]
 
+        best = _pick_best(evaluated)
+
+        # ---- STAGE 4: ITERATIVE REFINEMENT ----
+        t4 = time.perf_counter()
+        refinement_rounds_run = 0
+        max_rounds = int(cfg.refinement_rounds or 0)
+        for r_idx in range(max_rounds):
+            if cancel_event is not None and cancel_event.is_set():
+                stop_reason = "cancelled"
+                break
+            if _time_exceeded():
+                stop_reason = "time_budget_reached"
+                break
+            if inference_count >= max_inferences:
+                stop_reason = "max_inferences_reached"
+                break
+
+            refinement_rounds_run += 1
+            prev_best_total = best["score"]["total"]
+            _notify(
+                "refining",
+                {"refinement_round": refinement_rounds_run, "max_rounds": max_rounds},
+            )
+
+            variants = self._build_refinement_variants(best["params"], r_idx)
+            round_prelim: List[Tuple[str, Dict[str, Any], np.ndarray, Dict[str, Any], Dict[str, Any]]] = []
+            for v_idx, (v_lbl, v_params) in enumerate(variants):
+                if cancel_event is not None and cancel_event.is_set():
+                    stop_reason = "cancelled"
+                    break
+                p_obj = _params_to_xmp_preset(v_params, f"ref_{uid}_{r_idx}_{v_idx}")
+                v_ren = apply_xmp_preset_only(eval_base_rgb, p_obj)
+                v_fast, v_met, _ = self.evaluate_candidate(
+                    v_ren,
+                    analysis["metrics"],
+                    skin_mask,
+                    face_boxes_mask,
+                    eff_weights,
+                    run_neural=False,
+                )
+                round_prelim.append((v_lbl, v_params, v_ren, v_fast, v_met))
+
+            round_prelim.sort(key=lambda x: x[3]["total"], reverse=True)
+            top_ref = round_prelim[:2]
+            for v_lbl, v_params, v_ren, v_fast, v_met in top_ref:
+                if cancel_event is not None and cancel_event.is_set():
+                    stop_reason = "cancelled"
+                    break
+                if use_neural and inference_count < max_inferences and not _time_exceeded():
+                    v_score, v_met, provs = self.evaluate_candidate(
+                        v_ren,
+                        analysis["metrics"],
+                        skin_mask,
+                        face_boxes_mask,
+                        eff_weights,
+                        run_neural=True,
+                    )
+                    inference_count += 1
+                    providers_used.update(provs)
+                else:
+                    v_score = v_fast
+
+                evaluated.append(
+                    {
+                        "label": v_lbl,
+                        "params": v_params,
+                        "score": v_score,
+                        "metrics": v_met,
+                        "rejectedReason": self._validate_candidate(v_met, analysis["metrics"]),
+                        "round": refinement_rounds_run,
+                    }
+                )
+            del round_prelim
+
+            best = _pick_best(evaluated)
+            round_gain = best["score"]["total"] - prev_best_total
+            if cfg.early_stopping and round_gain < 0.35:
+                stop_reason = "early_stopping_converged"
+                break
+        else:
+            if max_rounds > 0 and stop_reason == "completed":
+                stop_reason = "max_rounds_reached"
+        stage_timings["refinement_ms"] = round((time.perf_counter() - t4) * 1000.0, 1)
+
+        # ---- STAGE 5: FINAL VALIDATION ----
+        t5 = time.perf_counter()
+        _notify("validating", {"candidates_tested": len(evaluated), "refinement_rounds": refinement_rounds_run})
+        best = _pick_best(evaluated)
         improvement = round(best["score"]["total"] - orig_score["total"], 1)
-        is_creative = mode in ("cinematic", "portrait", "landscape", "custom") or (ref_metrics is not None)
-        preserved_original = (not is_creative) and (improvement < 0.3) and (len(analysis["issues"]) == 0)
+        is_creative = eff_style_mode in ("cinematic", "portrait", "landscape", "custom") or (
+            ref_metrics is not None
+        )
+
+        # Enforce preserve_original_if_worse guardrail
+        failed_all_validation = best["rejectedReason"] is not None
+        worse_than_orig = cfg.preserve_original_if_worse and (improvement < 0.0 or failed_all_validation)
+        no_gain_on_clean = (not is_creative) and (improvement < 0.3) and (len(analysis["issues"]) == 0)
+        preserved_original = worse_than_orig or no_gain_on_clean
 
         if preserved_original:
             chosen_params = create_neutral_params()
             chosen_score = orig_score
+            after_metrics = analysis["metrics"]
             improvement = 0.0
         else:
             chosen_params = best["params"]
             chosen_score = best["score"]
+            after_metrics = best.get("metrics", analysis["metrics"])
+        stage_timings["validation_ms"] = round((time.perf_counter() - t5) * 1000.0, 1)
+
+        for mname in ("musiq_model.onnx", "clipiqa_model.onnx"):
+            if mname in providers_used:
+                models_used.append(mname)
+        if not models_used:
+            models_used.append("perceptual_cv")
 
         avail = self.get_model_availability()
         confidence = int(
             np.clip(
                 74
                 + max(0.0, improvement) * 2.2
-                + (8 if avail["musiqLoaded"] else 0)
-                + (6 if avail["bisenetLoaded"] else 0),
+                + (8 if avail["musiqLoaded"] and use_neural else 0)
+                + (6 if avail["bisenetLoaded"] else 0)
+                + (3 if refinement_rounds_run > 0 else 0),
                 62,
                 98,
             )
@@ -1073,16 +1599,25 @@ class NeuralAutoDevelopEngine:
         return {
             "image_path": fid.path,
             "mode": mode,
+            "qualityMode": cfg.quality_mode,
+            "deepPreset": cfg.deep_preset,
             "analysis": analysis,
             "originalScore": orig_score,
             "optimizedScore": chosen_score,
+            "afterMetrics": after_metrics,
             "improvement": improvement,
             "confidence": confidence,
             "appliedParams": chosen_params,
-            "winningCandidateLabel": best["label"],
+            "winningCandidateLabel": best["label"] if not preserved_original else "Giữ ảnh gốc (An toàn)",
             "preservedOriginal": preserved_original,
             "candidatesTested": len(evaluated),
-            "elapsedMs": round((time.perf_counter() - t0) * 1000.0, 1),
+            "refinementRounds": refinement_rounds_run,
+            "inferenceCount": inference_count,
+            "stopReason": stop_reason,
+            "modelsUsed": models_used,
+            "providersUsed": providers_used,
+            "stageTimingsMs": stage_timings,
+            "elapsedMs": round((time.perf_counter() - t_total) * 1000.0, 1),
             "modelAvailability": avail,
             "recommendedEnhancements": {
                 "retinexformerLowLight": bool(analysis["metrics"]["p50"] < 0.26),
@@ -1097,12 +1632,20 @@ class NeuralAutoDevelopEngine:
         custom_prefs: Optional[Dict[str, float]] = None,
         reference_path: Optional[str] = None,
         base_xmp_by_path: Optional[Dict[str, Dict[str, Any]]] = None,
+        *,
+        quality_mode: str = "balanced",
+        deep_preset: str = "general_best",
+        max_candidates: Optional[int] = None,
+        refinement_rounds: Optional[int] = None,
+        max_inference_time: Optional[float] = None,
+        early_stopping: bool = True,
+        neural_scoring: Optional[bool] = None,
+        preserve_original_if_worse: bool = True,
     ) -> Dict[str, Any]:
-        """Synchronous batch Auto Develop computing reference metrics ONCE and reporting failures."""
+        """Synchronous batch Auto Develop respecting quality_mode (never silently downgrading Deep AI)."""
         ref_metrics = self.compute_reference_metrics(reference_path)
         results: List[Dict[str, Any]] = []
         failed: List[Dict[str, str]] = []
-        use_fast = len(image_paths) > 4
         for p in image_paths:
             try:
                 base_xmp = base_xmp_by_path.get(p) if base_xmp_by_path else None
@@ -1110,7 +1653,14 @@ class NeuralAutoDevelopEngine:
                     p,
                     mode=mode,
                     custom_prefs=custom_prefs,
-                    fast_batch=use_fast,
+                    quality_mode=quality_mode,
+                    deep_preset=deep_preset,
+                    max_candidates=max_candidates,
+                    refinement_rounds=refinement_rounds,
+                    max_inference_time=max_inference_time,
+                    early_stopping=early_stopping,
+                    neural_scoring=neural_scoring,
+                    preserve_original_if_worse=preserve_original_if_worse,
                     precomputed_ref_metrics=ref_metrics,
                     base_xmp_params=base_xmp,
                 )
@@ -1122,6 +1672,7 @@ class NeuralAutoDevelopEngine:
             "failed_count": len(failed),
             "failed": failed,
             "mode": mode,
+            "quality_mode": quality_mode,
             "matched_to_reference": bool(ref_metrics is not None),
             "results": results,
         }
@@ -1135,9 +1686,41 @@ class NeuralAutoDevelopEngine:
         reference_path: Optional[str] = None,
         base_xmp_by_path: Optional[Dict[str, Dict[str, Any]]] = None,
         on_event: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
+        *,
+        quality_mode: str = "balanced",
+        deep_preset: str = "general_best",
+        max_candidates: Optional[int] = None,
+        refinement_rounds: Optional[int] = None,
+        max_inference_time: Optional[float] = None,
+        early_stopping: bool = True,
+        neural_scoring: Optional[bool] = None,
+        preserve_original_if_worse: bool = True,
+        max_concurrent_deep: int = 1,
     ) -> Dict[str, Any]:
-        """Bounded producer-consumer batch Auto Develop overlapping RAW proxy decode with AI analysis."""
+        """Bounded producer-consumer batch Auto Develop supporting Quick, Balanced, and Deep AI.
+
+        Guarantees:
+          - Never silently disables neural_scoring in Deep or Balanced mode regardless of album size.
+          - Enforces MemoryBudgetTracker reservations and bounded concurrency.
+          - Supports mid-candidate & mid-inference cancellation via job.cancel_event.
+          - Reports per-stage progress and empirical ETA (only after >=2 completed images).
+        """
+        cfg = DeepAIConfig(
+            quality_mode=quality_mode,
+            deep_preset=deep_preset,
+            max_candidates=max_candidates,
+            refinement_rounds=refinement_rounds,
+            max_inference_time=max_inference_time,
+            early_stopping=early_stopping,
+            neural_scoring=neural_scoring,
+            preserve_original_if_worse=preserve_original_if_worse,
+            max_concurrent_deep=max_concurrent_deep,
+        ).resolved()
+
         job.mark_started()
+        job.metadata["quality_mode"] = cfg.quality_mode
+        job.metadata["deep_preset"] = cfg.deep_preset
+        job.metadata["neural_scoring"] = bool(cfg.neural_scoring)
         if on_event:
             await on_event(job.to_progress_event())
 
@@ -1149,12 +1732,19 @@ class NeuralAutoDevelopEngine:
                 await on_event(job.to_progress_event())
             ref_metrics = await scheduler.run_cpu(self.compute_reference_metrics, reference_path)
 
-        use_fast = len(image_paths) > 4
-        decode_workers = max(1, scheduler.effective_raw_concurrency())
-        analyze_workers = max(1, scheduler.effective_cpu_concurrency())
-        queue_bound = max(2, min(8, scheduler.effective_in_flight_limit() * 2))
+        decode_workers = max(1, min(2, scheduler.effective_raw_concurrency()))
+        if cfg.quality_mode == "deep":
+            analyze_workers = max(1, min(cfg.max_concurrent_deep, scheduler.effective_cpu_concurrency()))
+        elif cfg.quality_mode == "balanced":
+            analyze_workers = max(1, min(2, scheduler.effective_cpu_concurrency()))
+        else:
+            analyze_workers = max(1, scheduler.effective_cpu_concurrency())
 
-        decoded_q: asyncio.Queue[Optional[Tuple[str, Optional[np.ndarray], Optional[str], float]]] = (
+        queue_bound = max(2, min(4, analyze_workers * 2))
+        target_edge = 480 if cfg.quality_mode == "deep" else 420
+        loop = asyncio.get_running_loop()
+
+        decoded_q: asyncio.Queue[Optional[Tuple[str, Optional[np.ndarray], int, Optional[str], float]]] = (
             asyncio.Queue(maxsize=queue_bound)
         )
         path_q: asyncio.Queue[Optional[str]] = asyncio.Queue()
@@ -1172,28 +1762,41 @@ class NeuralAutoDevelopEngine:
                     continue
                 t0 = time.perf_counter()
                 job.update_stage(p, "decoding_raw_proxy")
+                est_bytes = estimate_file_memory_bytes(
+                    p, profile=RawDecodeProfile.AI_ANALYSIS, target_size=target_edge, working_copies=3.0
+                )
+                reserved = 0
                 try:
+                    scheduler.check_memory_pressure()
+                    reserved = await scheduler.run_cpu(
+                        memory_tracker.acquire, est_bytes, 60.0, job.cancel_event
+                    )
                     res = await scheduler.run_raw_decode(
                         load_image_with_profile,
                         p,
                         RawDecodeProfile.AI_ANALYSIS,
-                        420,
+                        target_edge,
                         32,
                         RawQualityMode.BALANCED,
                         use_cache=True,
                         cancel_event=job.cancel_event,
                     )
-                    await decoded_q.put((p, res.image, None, (time.perf_counter() - t0) * 1000.0))
+                    await decoded_q.put((p, res.image, reserved, None, (time.perf_counter() - t0) * 1000.0))
                 except Exception as e:
-                    await decoded_q.put((p, None, str(e), (time.perf_counter() - t0) * 1000.0))
+                    if reserved > 0:
+                        memory_tracker.release(reserved)
+                    await decoded_q.put((p, None, 0, str(e), (time.perf_counter() - t0) * 1000.0))
 
         async def _analyze_worker() -> None:
             while True:
                 item = await decoded_q.get()
                 if item is None:
                     break
-                p, rgb, decode_err, decode_ms = item
+                p, rgb, reserved, decode_err, decode_ms = item
                 if job.cancel_event.is_set():
+                    if reserved > 0:
+                        memory_tracker.release(reserved)
+                    del rgb
                     continue
                 if decode_err is not None or rgb is None:
                     job.mark_item_failed(
@@ -1208,7 +1811,14 @@ class NeuralAutoDevelopEngine:
                     continue
 
                 t1 = time.perf_counter()
-                job.update_stage(p, "ai_auto_develop")
+
+                def _on_stage(stage_name: str, extra: Dict[str, Any]) -> None:
+                    job.update_stage(p, stage_name)
+                    if on_event:
+                        ev = job.to_progress_event()
+                        ev.update(extra)
+                        asyncio.run_coroutine_threadsafe(on_event(ev), loop)
+
                 try:
                     base_xmp = base_xmp_by_path.get(p) if base_xmp_by_path else None
                     rep = await scheduler.run_cpu(
@@ -1218,10 +1828,20 @@ class NeuralAutoDevelopEngine:
                         custom_prefs,
                         None,
                         None,
-                        use_fast,
+                        False,
+                        quality_mode=cfg.quality_mode,
+                        deep_preset=cfg.deep_preset,
+                        max_candidates=cfg.max_candidates,
+                        refinement_rounds=cfg.refinement_rounds,
+                        max_inference_time=cfg.max_inference_time,
+                        early_stopping=cfg.early_stopping,
+                        neural_scoring=cfg.neural_scoring,
+                        preserve_original_if_worse=cfg.preserve_original_if_worse,
                         precomputed_ref_metrics=ref_metrics,
                         predecoded_rgb=rgb,
                         base_xmp_params=base_xmp,
+                        cancel_event=job.cancel_event,
+                        stage_callback=_on_stage,
                     )
                     total_ms = decode_ms + (time.perf_counter() - t1) * 1000.0
                     job.mark_item_completed(
@@ -1231,8 +1851,18 @@ class NeuralAutoDevelopEngine:
                         extra={
                             "improvement": rep.get("improvement", 0.0),
                             "score": rep.get("optimizedScore", {}).get("total"),
+                            "candidates_tested": rep.get("candidatesTested", 0),
+                            "refinement_rounds": rep.get("refinementRounds", 0),
+                            "inference_count": rep.get("inferenceCount", 0),
+                            "stop_reason": rep.get("stopReason"),
                         },
                     )
+                    # Empirical ETA only after >= 2 completed images (never fabricated!)
+                    if job.completed >= 2 and job.elapsed_sec > 0:
+                        avg_sec = job.elapsed_sec / float(job.completed)
+                        remaining = max(0, job.total - (job.completed + job.failed))
+                        job.metadata["estimated_remaining_sec"] = round(avg_sec * remaining, 1)
+
                     if on_event:
                         ev = job.to_progress_event()
                         ev["latest_result"] = rep
@@ -1242,7 +1872,7 @@ class NeuralAutoDevelopEngine:
                     job.mark_item_failed(
                         p,
                         str(e),
-                        stage="ai_auto_develop",
+                        stage=job.current_stage,
                         elapsed_ms=total_ms,
                         retry_payload=p,
                     )
@@ -1250,6 +1880,8 @@ class NeuralAutoDevelopEngine:
                         await on_event(job.to_progress_event())
                 finally:
                     del rgb
+                    if reserved > 0:
+                        memory_tracker.release(reserved)
 
         dec_tasks = [asyncio.create_task(_decode_worker()) for _ in range(decode_workers)]
         ana_tasks = [asyncio.create_task(_analyze_worker()) for _ in range(analyze_workers)]

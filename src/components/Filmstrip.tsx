@@ -12,6 +12,7 @@ import {
 import { AutoDevelopEngine } from '../ai/AutoDevelopEngine';
 import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
+import { readSynchronousPreferences } from '../store/preferences';
 
 const ITEM_WIDTH = 90;
 const ITEM_GAP = 8;
@@ -20,6 +21,13 @@ const PADDING_X = 12;
 const OVERSCAN = 6;
 
 export const Filmstrip: React.FC = () => {
+  const [showStrip, setShowStrip] = useState(() => readSynchronousPreferences().showFilmstrip);
+  const [tooltipsEnabled, setTooltipsEnabled] = useState(() => readSynchronousPreferences().tooltips);
+  useEffect(() => {
+    const sync = (e: Event) => { setShowStrip((e as CustomEvent).detail.showFilmstrip); setTooltipsEnabled((e as CustomEvent).detail.tooltips); };
+    window.addEventListener('mgphoto-preferences-changed', sync);
+    return () => window.removeEventListener('mgphoto-preferences-changed', sync);
+  }, []);
   // Targeted Zustand selectors: slider drags on active photo do NOT re-render the filmstrip
   const photos = useAppStore((s) => s.photos);
   const activePhotoId = useAppStore((s) => s.activePhotoId);
@@ -64,6 +72,8 @@ export const Filmstrip: React.FC = () => {
     curX: number;
     curY: number;
   } | null>(null);
+  const marqueeRafRef = useRef<number | null>(null);
+  const lastMarqueeSelectionRef = useRef('');
 
   // Right-click context menu state
   const [contextMenu, setContextMenu] = useState<{
@@ -79,7 +89,10 @@ export const Filmstrip: React.FC = () => {
   useEffect(() => {
     const el = stripRef.current;
     if (!el) return;
-    const updateWidth = () => setViewportWidth(el.clientWidth || 1200);
+    const updateWidth = () => {
+      const width = el.clientWidth || 1200;
+      setViewportWidth((current) => current === width ? current : width);
+    };
     updateWidth();
     const ro = new ResizeObserver(updateWidth);
     ro.observe(el);
@@ -264,6 +277,7 @@ export const Filmstrip: React.FC = () => {
     const rect = stripRef.current.getBoundingClientRect();
     const x = e.clientX - rect.left + stripRef.current.scrollLeft;
     const y = e.clientY - rect.top;
+    lastMarqueeSelectionRef.current = '';
     setMarquee({ startX: x, startY: y, curX: x, curY: y });
   };
 
@@ -273,7 +287,12 @@ export const Filmstrip: React.FC = () => {
     const curX = e.clientX - rect.left + stripRef.current.scrollLeft;
     const curY = e.clientY - rect.top;
     const nextMarquee = { ...marquee, curX, curY };
-    setMarquee(nextMarquee);
+    if (marqueeRafRef.current === null) {
+      marqueeRafRef.current = requestAnimationFrame(() => {
+        marqueeRafRef.current = null;
+        setMarquee(nextMarquee);
+      });
+    }
 
     // O(1) math-based hit test works across 1000+ virtualized items!
     const minX = Math.min(nextMarquee.startX, nextMarquee.curX);
@@ -289,12 +308,18 @@ export const Filmstrip: React.FC = () => {
         hitIds.push(photos[i].id);
       }
     }
-    if (hitIds.length > 0) {
+    const selectionKey = hitIds.join('\u0000');
+    if (hitIds.length > 0 && selectionKey !== lastMarqueeSelectionRef.current) {
+      lastMarqueeSelectionRef.current = selectionKey;
       setSelectedPhotoIds(hitIds, hitIds[hitIds.length - 1]);
     }
   };
 
   const handleStripMouseUp = () => {
+    if (marqueeRafRef.current !== null) {
+      cancelAnimationFrame(marqueeRafRef.current);
+      marqueeRafRef.current = null;
+    }
     if (marquee) setMarquee(null);
   };
 
@@ -303,28 +328,28 @@ export const Filmstrip: React.FC = () => {
   const visibleSlice = photos.slice(startIdx, endIdx + 1);
 
   return (
-    <div className="h-[126px] shrink-0 bg-white border-t border-[#E5E7EB] flex flex-col select-none">
+    showStrip && <div className="h-[122px] shrink-0 bg-[#161B22] border-t border-[#262E3D] flex flex-col select-none" data-tooltips={tooltipsEnabled}>
       {/* Mini Toolbar */}
-      <div className="h-8 px-3 border-b border-[#F1F3F6] flex items-center justify-between text-[11px] text-[#6B7280] gap-2">
+      <div className="h-8 px-3 border-b border-[#262E3D] flex items-center justify-between text-[11px] text-[#9CA3AF] gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
-          <span className="shrink-0">
-            Album: <b className="text-[#111827]">{photos.length}</b> • Đang chọn:{' '}
-            <b className="text-[#2563EB]">{selectedPhotoIds.length}</b>
+          <span className="shrink-0 whitespace-nowrap">
+            Album: <b className="text-[#F3F4F6]">{photos.length}</b> • Đang chọn:{' '}
+            <b className="text-[#60A5FA]">{selectedPhotoIds.length}</b>
           </span>
 
           <button
             onClick={selectAllPhotos}
-            className="text-[#2563EB] hover:underline font-medium shrink-0"
+            className="text-[#60A5FA] hover:underline font-medium shrink-0 whitespace-nowrap"
           >
             Chọn tất cả
           </button>
 
           <button
             onClick={() => setSweepMode((v) => !v)}
-            className={`flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors shrink-0 ${
+            className={`flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors shrink-0 whitespace-nowrap ${
               sweepMode
-                ? 'bg-[#2563EB] text-white border-[#2563EB]'
-                : 'bg-[#F7F8FA] hover:bg-[#F1F3F6] text-[#374151] border-[#E5E7EB]'
+                ? 'bg-[#3B82F6] text-white border-[#3B82F6]'
+                : 'bg-[#1E2530] hover:bg-[#262F3D] text-[#D1D5DB] border-[#262E3D]'
             }`}
             title="Bật chế độ Quét chọn: kéo chuột qua nhiều ảnh để chọn nhanh hàng loạt"
           >
@@ -332,7 +357,7 @@ export const Filmstrip: React.FC = () => {
             {sweepMode ? 'Đang quét chọn' : 'Quét chọn'}
           </button>
 
-          <span className="hidden xl:inline text-[10px] text-[#9CA3AF] truncate">
+          <span className="hidden 2xl:inline text-[10px] text-[#6B7280] truncate">
             {sweepMode
               ? 'Kéo chuột qua dải ảnh để quét chọn • Esc để thoát'
               : 'Del: Xóa • Ctrl+A: Chọn hết • Ctrl+C/V: Chép/Dán • Chuột phải: Menu'}
@@ -343,7 +368,7 @@ export const Filmstrip: React.FC = () => {
           {selectedPhotoIds.length > 1 && (
             <button
               onClick={syncActiveToSelected}
-              className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#1D4ED8] font-medium"
+              className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#1E3A5F]/60 hover:bg-[#1E3A5F] text-[#93C5FD] font-medium whitespace-nowrap"
               title="Áp cài đặt màu & AI của ảnh hiện tại cho các ảnh đang chọn"
             >
               <Layers className="w-3 h-3" />
@@ -353,7 +378,7 @@ export const Filmstrip: React.FC = () => {
           <button
             disabled={!activePhotoId}
             onClick={copyActiveEdit}
-            className="flex items-center gap-1 px-2 py-0.5 rounded hover:bg-[#F1F3F6] text-[#374151] disabled:opacity-40"
+            className="flex items-center gap-1 px-2 py-0.5 rounded hover:bg-[#1E2530] text-[#D1D5DB] disabled:opacity-35 whitespace-nowrap"
           >
             <Clipboard className="w-3 h-3" />
             Sao chép
@@ -361,7 +386,7 @@ export const Filmstrip: React.FC = () => {
           <button
             disabled={!clipboardEdit || selectedPhotoIds.length === 0}
             onClick={pasteEditToSelected}
-            className="flex items-center gap-1 px-2 py-0.5 rounded hover:bg-[#EFF6FF] text-[#2563EB] font-medium disabled:opacity-40"
+            className="flex items-center gap-1 px-2 py-0.5 rounded hover:bg-[#1E3A5F]/50 text-[#60A5FA] font-medium disabled:opacity-35 whitespace-nowrap"
           >
             <ClipboardPaste className="w-3 h-3" />
             Dán ({selectedPhotoIds.length})
@@ -369,7 +394,7 @@ export const Filmstrip: React.FC = () => {
           <button
             disabled={selectedPhotoIds.length === 0}
             onClick={removeSelectedPhotos}
-            className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-red-50 text-[#9CA3AF] hover:text-red-600 disabled:opacity-40"
+            className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-red-500/15 text-[#6B7280] hover:text-red-400 disabled:opacity-35"
             title="Loại ảnh đang chọn khỏi danh sách review (không xóa file gốc trên máy)"
           >
             <Trash2 className="w-3 h-3" />
@@ -462,14 +487,14 @@ export const Filmstrip: React.FC = () => {
                     selectPhoto(photo.id, e.ctrlKey || e.metaKey, e.shiftKey);
                   }
                 }}
-                className={`absolute top-2.5 h-[74px] rounded-lg overflow-hidden cursor-pointer border-2 transition-colors bg-[#F1F3F6] ${
+                className={`absolute top-2 h-[72px] rounded-lg overflow-hidden cursor-pointer border-2 transition-colors bg-[#0D1117] ${
                   isDragOver
-                    ? 'border-[#2563EB] ring-2 ring-[#2563EB]/40'
+                    ? 'border-[#3B82F6] ring-2 ring-[#3B82F6]/40'
                     : isActive
-                    ? 'border-[#2563EB] shadow-md z-10'
+                    ? 'border-[#3B82F6] shadow-md z-10'
                     : isSelected
                     ? 'border-[#60A5FA] ring-1 ring-[#60A5FA]/40'
-                    : 'border-transparent hover:border-[#D1D5DB]'
+                    : 'border-[#262E3D] hover:border-[#4B5563]'
                 } ${draggedId === photo.id ? 'opacity-45' : ''}`}
                 title={`${idx + 1}. ${photo.name}`}
               >
@@ -546,20 +571,20 @@ export const Filmstrip: React.FC = () => {
         <div
           style={{ left: contextMenu.x, top: contextMenu.y }}
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-56 rounded-xl bg-white border border-[#E5E7EB] shadow-xl py-1.5 text-xs text-[#111827]"
+          className="fixed z-50 w-56 rounded-xl bg-[#161B22] border border-[#364152] shadow-2xl py-1.5 text-xs text-[#E5E7EB]"
         >
           <button
             onClick={() => {
               copyActiveEdit();
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#F3F4F6] flex items-center justify-between"
+            className="w-full px-3 py-1.5 text-left hover:bg-[#1E2530] flex items-center justify-between"
           >
             <span className="flex items-center gap-2">
-              <Clipboard className="w-3.5 h-3.5 text-[#6B7280]" />
+              <Clipboard className="w-3.5 h-3.5 text-[#9CA3AF]" />
               Sao chép chỉnh sửa
             </span>
-            <span className="text-[10px] text-[#9CA3AF]">Ctrl+C</span>
+            <span className="text-[10px] text-[#6B7280]">Ctrl+C</span>
           </button>
 
           <button
@@ -568,13 +593,13 @@ export const Filmstrip: React.FC = () => {
               pasteEditToSelected();
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#F3F4F6] flex items-center justify-between disabled:opacity-40"
+            className="w-full px-3 py-1.5 text-left hover:bg-[#1E2530] flex items-center justify-between disabled:opacity-40"
           >
             <span className="flex items-center gap-2">
-              <ClipboardPaste className="w-3.5 h-3.5 text-[#2563EB]" />
+              <ClipboardPaste className="w-3.5 h-3.5 text-[#60A5FA]" />
               Dán cho {selectedPhotoIds.length} ảnh
             </span>
-            <span className="text-[10px] text-[#9CA3AF]">Ctrl+V</span>
+            <span className="text-[10px] text-[#6B7280]">Ctrl+V</span>
           </button>
 
           <button
@@ -586,15 +611,15 @@ export const Filmstrip: React.FC = () => {
               }
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#F3F4F6] flex items-center gap-2"
+            className="w-full px-3 py-1.5 text-left hover:bg-[#1E2530] flex items-center gap-2"
           >
-            <Layers className="w-3.5 h-3.5 text-indigo-600" />
+            <Layers className="w-3.5 h-3.5 text-indigo-400" />
             {selectedPhotoIds.length > 1
               ? `Đồng bộ cho ${selectedPhotoIds.length} ảnh chọn`
               : `Đồng bộ cho cả Album (${photos.length})`}
           </button>
 
-          <div className="my-1 border-t border-[#F1F3F6]" />
+          <div className="my-1 border-t border-[#262E3D]" />
 
           <button
             onClick={async () => {
@@ -614,9 +639,9 @@ export const Filmstrip: React.FC = () => {
                 showToast(`Lỗi phân tích AI: ${err.message || err}`);
               }
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-violet-50 text-violet-700 font-medium flex items-center gap-2"
+            className="w-full px-3 py-1.5 text-left hover:bg-violet-500/15 text-violet-300 font-medium flex items-center gap-2"
           >
-            <ScanSearch className="w-3.5 h-3.5 text-violet-600" />
+            <ScanSearch className="w-3.5 h-3.5 text-violet-400" />
             Phân tích & Cân màu AI ảnh này
           </button>
 
@@ -625,26 +650,26 @@ export const Filmstrip: React.FC = () => {
               resetPhotoEdit(contextMenu.photoId);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#F3F4F6] flex items-center gap-2"
+            className="w-full px-3 py-1.5 text-left hover:bg-[#1E2530] flex items-center gap-2"
           >
-            <RotateCcw className="w-3.5 h-3.5 text-[#6B7280]" />
+            <RotateCcw className="w-3.5 h-3.5 text-[#9CA3AF]" />
             Đặt lại ảnh về gốc
           </button>
 
-          <div className="my-1 border-t border-[#F1F3F6]" />
+          <div className="my-1 border-t border-[#262E3D]" />
 
           <button
             onClick={() => {
               removeSelectedPhotos();
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-red-50 text-red-600 font-medium flex items-center justify-between"
+            className="w-full px-3 py-1.5 text-left hover:bg-red-500/15 text-red-400 font-medium flex items-center justify-between"
           >
             <span className="flex items-center gap-2">
               <Trash2 className="w-3.5 h-3.5" />
               Xóa khỏi danh sách ({selectedPhotoIds.length})
             </span>
-            <span className="text-[10px] text-red-400">Del</span>
+            <span className="text-[10px] text-red-400/70">Del</span>
           </button>
         </div>
       )}

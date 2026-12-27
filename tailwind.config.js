@@ -5,14 +5,18 @@ export default {
     extend: {
       colors: {
         studio: {
-          bg: '#F7F8FA',
-          panel: '#FFFFFF',
-          subtle: '#F1F3F6',
-          border: '#E5E7EB',
-          text: '#111827',
-          muted: '#6B7280',
-          accent: '#2563EB',
-          accentHover: '#1D4ED8',
+          bg: 'var(--app-bg)',
+          canvas: 'var(--viewer-bg)',
+          panel: 'var(--panel-bg)',
+          elevated: 'var(--panel-elevated)',
+          hover: 'var(--surface-hover)',
+          border: 'var(--border)',
+          borderStrong: 'var(--border-strong)',
+          text: 'var(--text-primary)',
+          secondary: 'var(--text-secondary)',
+          muted: 'var(--text-muted)',
+          accent: 'var(--accent)',
+          accentHover: 'var(--accent-hover)',
         },
       },
       fontFamily: {

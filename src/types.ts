@@ -227,6 +227,9 @@ export interface AIModelItem {
   badge: string;
   description: string;
   size_label: string;
+  tier?: 'recommended' | 'specialized' | 'legacy' | 'remove_candidate';
+  tier_reason?: string;
+  provider_policy?: 'directml' | 'cpu';
   installed: boolean;
   selected: boolean;
   status: 'not_installed' | 'downloading' | 'ready' | 'error';
@@ -295,6 +298,256 @@ export interface ModelProgressEvent {
   progress: number;
   file?: string;
   error?: string;
+}
+
+export type HardwareProfileMode = 'AUTO' | 'QUALITY' | 'BALANCED' | 'PERFORMANCE';
+
+export interface HardwareGPUDevice {
+  index: number;
+  vendor: string;
+  name: string;
+  dedicated_vram_mb: number | null;
+  available_vram_mb: number | null;
+  shared_memory_mb: number | null;
+  compute_capability: string | null;
+  driver_version: string | null;
+  source: string;
+  confidence: string;
+}
+
+export interface HardwareSnapshot {
+  schema_version: number;
+  scanned_at: number;
+  scan_duration_ms: number;
+  status: string;
+  cpu: {
+    name: string;
+    architecture: string;
+    physical_cores: number | null;
+    logical_threads: number;
+    utilization_percent: number | null;
+    available_threads_estimate?: number;
+    instruction_sets: string[];
+    instruction_sets_available: boolean;
+    confidence: string;
+  };
+  memory: {
+    total_mb: number;
+    available_mb: number;
+    used_percent: number;
+    process_rss_mb: number;
+    pressure: 'normal' | 'moderate' | 'high';
+    recommended_ai_budget_mb: number;
+  };
+  gpu: {
+    devices: HardwareGPUDevice[];
+    count: number | null;
+    primary_gpu?: HardwareGPUDevice | null;
+    onnx_directml_available: boolean;
+    onnx_cuda_available: boolean;
+    dedicated_vram_available: boolean;
+    available_vram_measurable?: boolean;
+    shared_memory_available: boolean;
+    limitations: string[];
+  };
+  software: {
+    os: string;
+    windows_version: string | null;
+    python_version: string;
+    pytorch: { available: boolean; version: string | null; cuda_available: boolean };
+    onnxruntime: { installed: boolean; version: string | null; providers: string[] };
+    cuda_provider_available: boolean;
+    directml_provider_available: boolean;
+    dependencies?: Record<string, { available: boolean; version: string | null }>;
+  };
+  capability: {
+    automatic_profile: 'QUALITY' | 'BALANCED' | 'PERFORMANCE';
+    profile_reason: string;
+    theoretical_tier?: string;
+    cpu_inference: {
+      available: boolean;
+      physical_cores?: number | null;
+      logical_threads: number;
+      instruction_sets?: string[];
+      measured_score: number | null;
+    };
+    gpu_inference: {
+      provider_available: string | null;
+      dedicated_vram_mb?: number | null;
+      available_vram_mb?: number | null;
+      model_graph_tested: boolean;
+      measured_score: number | null;
+    };
+    resolution_handling: string;
+    recommended_tile_size?: number;
+    recommended_concurrency: {
+      raw_decode: number;
+      cpu_tasks: number;
+      gpu_inference: number;
+      in_flight_images: number;
+    };
+    memory_bandwidth_gbps: number | null;
+    benchmark_results: HardwareBenchmarkResult | null;
+    confidence: string;
+  };
+}
+
+export interface ModelRegistryEntry {
+  id: string;
+  name: string;
+  category: string;
+  domain_category?: string;
+  category_label: string;
+  role?: string;
+  architecture: string;
+  official_repository: string | null;
+  official_pretrained_weights: string | null;
+  license: string;
+  license_verified: boolean;
+  size_mb: number;
+  required_dependencies: string[];
+  provider_policy: string[];
+  supported_backends: string[];
+  directml_compatible?: boolean;
+  onnx_available?: boolean;
+  integrated?: boolean;
+  estimated_vram_mb: number | null;
+  minimum_ram_mb: number;
+  input_resolutions: string[] | null;
+  precision: string[];
+  compatibility_limitations: string[];
+  installed: boolean;
+  compatibility?: {
+    compatible: boolean;
+    reasons: string[];
+    recommended_backend: string | null;
+  };
+}
+
+export interface AIModelRecommendation {
+  model_id: string | null;
+  model_name?: string;
+  tier?: string;
+  provider_path?: string;
+  estimated_minimum_ram_mb?: number;
+  estimated_vram_mb?: number | null;
+  status: string;
+  downgraded?: boolean;
+  downgrade_reason?: string | null;
+  compatibility_warnings?: string[];
+  message?: string;
+}
+
+export interface AdaptiveInferencePlan {
+  model_id: string | null;
+  profile: string;
+  provider: string;
+  provider_reason: string;
+  tile_size: number;
+  tile_overlap: number;
+  batch_size: number;
+  precision: string;
+  max_concurrency: number;
+  estimated_ram_mb: number;
+  estimated_vram_mb: number;
+  memory_pressure: string;
+}
+
+export interface AISelectionResult {
+  schema_version: number;
+  profile: 'QUALITY' | 'BALANCED' | 'PERFORMANCE';
+  profile_override: HardwareProfileMode;
+  profile_reason: string;
+  auto_develop_quality_mode: 'quick' | 'balanced' | 'deep';
+  recommendations: Record<string, AIModelRecommendation>;
+  adaptive_plan?: AdaptiveInferencePlan;
+  active_models: Record<string, string>;
+  registry: {
+    schema_version: number;
+    categories: Record<string, string>;
+    models: ModelRegistryEntry[];
+    evaluated_candidates?: ModelRegistryEntry[];
+    registry_limitations: string[];
+  };
+  notices?: string[];
+  notes: string[];
+  changes?: Array<{ category: string; from: string | null; to: string; error?: string }>;
+  applied?: boolean;
+}
+
+export interface HardwareBenchmarkModelResult {
+  status: string;
+  model_id: string;
+  model_name: string;
+  category?: string;
+  provider?: string;
+  is_gpu?: boolean;
+  input_shapes?: number[][];
+  precision?: string[];
+  initialization_ms?: number | null;
+  warmup_ms?: number;
+  inference_ms?: { samples: number[]; median: number; p95: number };
+  cpu_comparison?: {
+    provider: string;
+    median_ms: number;
+    p95_ms: number;
+    gpu_vs_cpu_speedup: number | null;
+  } | null;
+  gpu_vs_cpu_speedup?: number | null;
+  process_rss_delta_mb?: number;
+  peak_vram_mb?: number | null;
+  vram_delta_mb?: number | null;
+  stability?: string;
+  error?: string;
+}
+
+export interface HardwareBenchmarkResult {
+  status: string;
+  mode?: 'quick' | 'comprehensive';
+  benchmarked_at?: number;
+  model_id?: string;
+  model_name?: string;
+  provider?: string;
+  input_shapes?: number[][];
+  precision?: string[];
+  initialization_ms?: number | null;
+  warmup_ms?: number;
+  inference_ms?: { samples: number[]; median: number; p95: number };
+  cpu_comparison?: {
+    provider: string;
+    median_ms: number;
+    p95_ms: number;
+    gpu_vs_cpu_speedup: number | null;
+  } | null;
+  gpu_vs_cpu_speedup?: number | null;
+  process_rss_before_mb?: number;
+  process_rss_after_mb?: number;
+  process_rss_delta_mb?: number;
+  peak_vram_mb?: number | null;
+  vram_delta_mb?: number | null;
+  stability?: string;
+  results?: HardwareBenchmarkModelResult[];
+  models_tested?: number;
+  models_succeeded?: number;
+  duration_ms?: number;
+  message?: string;
+  error?: string;
+  limitations?: string[];
+}
+
+export interface SystemCapabilitiesResponse {
+  hardware: HardwareSnapshot;
+  selection: AISelectionResult;
+  runtime: {
+    gpu: GPUInfo;
+    loaded_count: number;
+    fallback_count: number;
+    consecutive_gpu_failures?: number;
+    reevaluation_recommended?: boolean;
+    sessions: Record<string, any>;
+  };
+  last_benchmark: HardwareBenchmarkResult | null;
+  reevaluation_recommended?: boolean;
 }
 
 export const DEFAULT_ADJUST: AdjustState = {

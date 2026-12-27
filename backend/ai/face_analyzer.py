@@ -135,6 +135,12 @@ class FaceAnalyzer:
             return None
         return model_manager.get_onnx_session(filename, explicit_path=p)
 
+    def _run_detector_session(self, filename: str, feed: Dict[str, np.ndarray]):
+        path = _find_bundled_or_user_model(filename)
+        if path is None:
+            raise RuntimeError(f"Model file not found: {filename}")
+        return model_manager.run_onnx_inference(filename, feed, explicit_path=path)
+
     def _get_yunet_path(self) -> Optional[str]:
         if self._yunet_path and os.path.exists(self._yunet_path):
             return self._yunet_path
@@ -191,7 +197,7 @@ class FaceAnalyzer:
         canvas[:nh, :nw] = cv2.resize(rgb_patch, (nw, nh), interpolation=cv2.INTER_LINEAR)
 
         blob = np.transpose((canvas.astype(np.float32) - 127.5) / 128.0, (2, 0, 1))[None, ...]
-        outs = sess.run(None, {sess.get_inputs()[0].name: blob})
+        outs = self._run_detector_session("retinaface_10g.onnx", {sess.get_inputs()[0].name: blob})
 
         ox, oy = float(offset_xy[0]), float(offset_xy[1])
         boxes_list, kps_list, scores_list = [], [], []
@@ -254,7 +260,7 @@ class FaceAnalyzer:
         canvas[:nh, :nw] = cv2.resize(rgb_patch, (nw, nh), interpolation=cv2.INTER_LINEAR)
 
         blob = np.transpose(canvas.astype(np.float32) / 255.0, (2, 0, 1))[None, ...]
-        pred = sess.run(None, {sess.get_inputs()[0].name: blob})[0][0].T  # (8400, 20)
+        pred = self._run_detector_session("yoloface_8n.onnx", {sess.get_inputs()[0].name: blob})[0][0].T  # (8400, 20)
 
         keep = pred[:, 4] >= conf_thr
         if not np.any(keep):
@@ -558,7 +564,7 @@ class FaceAnalyzer:
         return kept_faces
 
     def parse_skin_mask_bisenet(self, rgb_u8: np.ndarray, face: DetectedFace) -> Optional[np.ndarray]:
-        _, sess = model_manager.get_active_onnx_session("face_parsing")
+        model_id, sess = model_manager.get_active_onnx_session("face_parsing")
         if sess is None:
             return None
 
@@ -590,7 +596,10 @@ class FaceAnalyzer:
         blob = np.transpose(arr, (2, 0, 1))[None, ...].astype(np.float32)
 
         try:
-            outputs = sess.run(None, {inp_name: blob})
+            from .model_manager import AI_MODELS
+            model_file = AI_MODELS[model_id].primary_file if model_id in AI_MODELS else "resnet34_v2.onnx"
+            model_path = _find_bundled_or_user_model(model_file)
+            outputs = model_manager.run_onnx_inference(model_file, {inp_name: blob}, explicit_path=model_path)
             logits = outputs[0][0]
             parsing = np.argmax(logits, axis=0).astype(np.uint8)
             skin_small = np.isin(parsing, [1, 10, 14]).astype(np.float32)

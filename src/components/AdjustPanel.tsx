@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import {
   Box,
   Camera,
@@ -27,13 +27,19 @@ import {
 import { AutoDevelopEngine } from '../ai/AutoDevelopEngine';
 import {
   AutoDevelopMode,
+  AutoDevelopQualityMode,
   CustomAutoDevelopPrefs,
+  DEEP_AI_PRESET_META,
   DEFAULT_CUSTOM_PREFS,
+  DEFAULT_DEEP_AI_SETTINGS,
+  DeepAIPresetId,
+  DeepAISettings,
 } from '../ai/types';
 import { api } from '../api/client';
 import { gradingHueSatToRgb } from '../engine/colorScience';
 import { parseCubeLUT } from '../engine/lutEngine';
 import { useAppStore } from '../store/useAppStore';
+import { readSynchronousPreferences } from '../store/preferences';
 import { FaceDetectorMode, HSL_CHANNELS } from '../types';
 import { ColorGradientSlider } from './ColorGradientSlider';
 import { LiveHistogram } from './LiveHistogram';
@@ -67,38 +73,44 @@ const SliderRow: React.FC<SliderRowProps> = ({
   dotColor,
   onChange,
   onReset,
-}) => (
-  <div className="space-y-0.5">
-    <div className="flex items-center justify-between text-[11px]">
-      <span
-        onDoubleClick={onReset}
-        className="text-[#374151] font-medium cursor-pointer select-none flex items-center gap-1.5"
-        title="Nhấp đúp để đặt về mặc định"
-      >
-        {dotColor && (
-          <span
-            className="w-2.5 h-2.5 rounded-full inline-block shrink-0 border border-black/10"
-            style={{ backgroundColor: dotColor }}
-          />
-        )}
-        {label}
-      </span>
-      <span className="text-[#111827] font-semibold tabular-nums text-[10.5px]">
-        {value > 0 && min < 0 ? `+${value}` : value}
-        {suffix}
-      </span>
+}) => {
+  const uid = useId();
+  return (
+    <div className="space-y-0.5">
+      <div className="flex items-center justify-between text-[11px]">
+        <label
+          htmlFor={uid}
+          onDoubleClick={onReset}
+          className="text-[#9CA3AF] hover:text-[#E5E7EB] font-medium cursor-pointer select-none flex items-center gap-1.5"
+          title="Nhấp đúp để đặt về mặc định"
+        >
+          {dotColor && (
+            <span
+              className="w-2.5 h-2.5 rounded-full inline-block shrink-0 ring-1 ring-black/15"
+              style={{ backgroundColor: dotColor }}
+            />
+          )}
+          {label}
+        </label>
+        <span className="text-[#F3F4F6] font-semibold tabular-nums text-[10.5px]">
+          {value > 0 && min < 0 ? `+${value}` : value}
+          {suffix}
+        </span>
+      </div>
+      <input
+        id={uid}
+        name={uid}
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(parseFloat(e.target.value))}
+        className="studio-slider"
+      />
     </div>
-    <input
-      type="range"
-      min={min}
-      max={max}
-      step={step}
-      value={value}
-      onChange={(e) => onChange(parseFloat(e.target.value))}
-      className="studio-slider"
-    />
-  </div>
-);
+  );
+};
 
 const HSL_LABELS: Record<string, { vi: string; color: string }> = {
   Red: { vi: 'Đỏ', color: '#EF4444' },
@@ -111,9 +123,29 @@ const HSL_LABELS: Record<string, { vi: string; color: string }> = {
   Magenta: { vi: 'Hồng tím', color: '#EC4899' },
 };
 
+const STAGE_LABELS_VI: Record<string, string> = {
+  queued: 'Đang chờ xử lý',
+  analyzing_reference: 'Đang phân tích ảnh mẫu',
+  decoding_raw_proxy: 'Đang giải mã RAW proxy',
+  analyzing_image: 'Đang phân tích ảnh',
+  generating_candidates: 'Đang tạo phương án',
+  evaluating_candidates: 'Đang đánh giá phương án',
+  neural_scoring: 'Đang chấm điểm bằng AI',
+  refining: 'Đang tinh chỉnh',
+  validating: 'Đang xác nhận kết quả',
+  done: 'Hoàn tất',
+  cancelled: 'Đã hủy',
+};
+
 type DevelopSectionKey = 'basic' | 'curve' | 'hsl' | 'grading' | 'lut' | 'detail' | 'calibration';
 
 export const AdjustPanel: React.FC = () => {
+  const [showHistogramPref, setShowHistogramPref] = useState(() => readSynchronousPreferences().showHistogram);
+  useEffect(() => {
+    const sync = (e: Event) => setShowHistogramPref((e as CustomEvent).detail.showHistogram);
+    window.addEventListener('mgphoto-preferences-changed', sync);
+    return () => window.removeEventListener('mgphoto-preferences-changed', sync);
+  }, []);
   const {
     activePhotoId,
     photos,
@@ -169,6 +201,8 @@ export const AdjustPanel: React.FC = () => {
   });
   const [hslTab, setHslTab] = useState<'hsl_hue' | 'hsl_sat' | 'hsl_lum' | 'all'>('hsl_hue');
   const [aiMode, setAiMode] = useState<AutoDevelopMode>('auto');
+  const [deepSettings, setDeepSettings] = useState<DeepAISettings>(DEFAULT_DEEP_AI_SETTINGS);
+  const [showDeepAdvanced, setShowDeepAdvanced] = useState(false);
   const [customPrefs, setCustomPrefs] = useState<CustomAutoDevelopPrefs>(DEFAULT_CUSTOM_PREFS);
   const [analyzingSingle, setAnalyzingSingle] = useState(false);
   const [analyzingBatch, setAnalyzingBatch] = useState<'auto' | 'match' | null>(null);
@@ -181,7 +215,13 @@ export const AdjustPanel: React.FC = () => {
   const runAndApplySinglePhoto = async (targetMode: AutoDevelopMode = aiMode) => {
     if (!activePhoto) return;
     setAnalyzingSingle(true);
-    setOptProgress({ stage: 'Tách vùng da BiSeNet & chấm điểm Google MUSIQ + CLIP-IQA+...', percent: 15 });
+    setOptProgress({
+      stage:
+        deepSettings.qualityMode === 'deep'
+          ? 'Đang phân tích ảnh & chạy Deep AI nhiều vòng...'
+          : 'Đang phân tích ảnh...',
+      percent: 15,
+    });
     try {
       const report = await AutoDevelopEngine.run(
         api.originalUrl(activePhoto.path, 600),
@@ -190,6 +230,17 @@ export const AdjustPanel: React.FC = () => {
           imagePath: activePhoto.path,
           faceCount: detectedFaces.length,
           customPrefs,
+          qualityMode: deepSettings.qualityMode,
+          deepPreset: deepSettings.deepPreset,
+          maxCandidates:
+            deepSettings.qualityMode === 'deep' ? deepSettings.maxCandidates : undefined,
+          refinementRounds:
+            deepSettings.qualityMode === 'deep' ? deepSettings.refinementRounds : undefined,
+          maxInferenceTime: deepSettings.maxInferenceTime,
+          earlyStopping: deepSettings.earlyStopping,
+          neuralScoring:
+            deepSettings.qualityMode === 'quick' ? false : deepSettings.neuralScoring,
+          preserveOriginalIfWorse: deepSettings.preserveOriginalIfWorse,
           onProgress: (p) => setOptProgress(p),
         }
       );
@@ -197,8 +248,8 @@ export const AdjustPanel: React.FC = () => {
       applyAutoDevelopReport(activePhoto.id, report, intensity);
       showToast(
         report.preservedOriginal
-          ? `Ảnh đã đạt cân bằng tối ưu (${report.originalScore.total}/100).`
-          : `Đã tự động cân sáng & màu AI (${report.originalScore.total} → ${report.optimizedScore.total} điểm • ${report.elapsedMs} ms)!`
+          ? `Giữ ảnh gốc an toàn (${report.originalScore.total}/100 • ${report.candidatesTested} phương án).`
+          : `[${(report.qualityMode || deepSettings.qualityMode).toUpperCase()}] ${report.originalScore.total} → ${report.optimizedScore.total} điểm (${report.candidatesTested} phương án, ${report.refinementRounds ?? 0} vòng • ${report.elapsedMs} ms)`
       );
     } catch (err: any) {
       showToast(`Lỗi phân tích AI: ${err.message || err}`);
@@ -227,22 +278,34 @@ export const AdjustPanel: React.FC = () => {
           mode: aiMode,
           custom_prefs: customPrefs,
           reference_path: refPath,
+          quality_mode: deepSettings.qualityMode,
+          deep_preset: deepSettings.deepPreset,
+          max_candidates:
+            deepSettings.qualityMode === 'deep' ? deepSettings.maxCandidates : undefined,
+          refinement_rounds:
+            deepSettings.qualityMode === 'deep' ? deepSettings.refinementRounds : undefined,
+          max_inference_time: deepSettings.maxInferenceTime,
+          early_stopping: deepSettings.earlyStopping,
+          neural_scoring:
+            deepSettings.qualityMode === 'quick' ? false : deepSettings.neuralScoring,
+          preserve_original_if_worse: deepSettings.preserveOriginalIfWorse,
+          max_concurrent_deep: deepSettings.maxConcurrentDeep,
         });
       } catch (startErr: any) {
         const msg = String(startErr?.message || startErr || '');
         if (msg.includes('Not Found') || msg.includes('404')) {
-          // Graceful fallback when connected to an earlier backend instance without /start job endpoint
           let done = 0;
           for (const p of photos) {
             setOptProgress({
-              stage: `Tối ưu Neural AI (${done + 1}/${photos.length}): ${p.name}`,
+              stage: `Đang phân tích ảnh (${done + 1}/${photos.length}): ${p.name}`,
               percent: Math.round(((done + 0.5) / photos.length) * 100),
             });
             try {
               const report = await AutoDevelopEngine.run(api.originalUrl(p.path, 480), aiMode, {
                 imagePath: p.path,
                 referencePath: refPath,
-                fastBatch: photos.length > 4,
+                qualityMode: deepSettings.qualityMode,
+                deepPreset: deepSettings.deepPreset,
                 customPrefs,
               });
               applyAutoDevelopReport(p.id, report, 100);
@@ -254,20 +317,24 @@ export const AdjustPanel: React.FC = () => {
           showToast(
             matchReference
               ? `Đã khớp sáng & màu theo ảnh mẫu cho ${done}/${photos.length} ảnh!`
-              : `Đã tự động phân tích & cân màu AI riêng từng ảnh cho ${done}/${photos.length} ảnh!`
+              : `Đã tự động phân tích & cân màu AI cho ${done}/${photos.length} ảnh!`
           );
           return;
         }
         throw startErr;
       }
 
-      // Wait for completion via polling fallback in case WS misses final packet
       const jobId = startRes.job_id;
       while (true) {
         await new Promise((r) => setTimeout(r, 350));
         const st = await api.getAutoDevelopJob(jobId);
+        const stageVi = STAGE_LABELS_VI[st.stage] || st.stage || 'Đang xử lý';
+        const etaTxt =
+          typeof st.estimated_remaining_sec === 'number' && st.estimated_remaining_sec > 0
+            ? ` • ~${Math.ceil(st.estimated_remaining_sec)}s`
+            : '';
         setOptProgress({
-          stage: `${st.stage || 'processing'} (${st.completed}/${st.total}): ${st.current_file || ''}`,
+          stage: `${stageVi} (${st.completed}/${st.total}): ${st.current_file || ''}${etaTxt}`,
           percent: Math.round(st.percent || 0),
         });
         if (st.status === 'done' || st.status === 'completed' || st.status === 'cancelled' || st.status === 'failed') {
@@ -281,8 +348,8 @@ export const AdjustPanel: React.FC = () => {
             st.status === 'cancelled'
               ? `Đã hủy AI Auto-Develop (${st.completed}/${st.total} ảnh hoàn tất).`
               : matchReference
-              ? `Đã khớp sáng & màu theo ảnh mẫu cho ${st.completed}/${st.total} ảnh!`
-              : `Đã tự động phân tích & cân màu AI riêng từng ảnh cho ${st.completed}/${st.total} ảnh!`
+              ? `[${deepSettings.qualityMode.toUpperCase()}] Đã khớp màu cho ${st.completed}/${st.total} ảnh (${st.elapsed_sec}s)!`
+              : `[${deepSettings.qualityMode.toUpperCase()}] Hoàn tất ${st.completed}/${st.total} ảnh (${st.elapsed_sec}s)!`
           );
           break;
         }
@@ -296,7 +363,15 @@ export const AdjustPanel: React.FC = () => {
   };
 
   const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
+  const scrollAreaRef = useRef<HTMLDivElement>(null);
   const lutInputRef = useRef<HTMLInputElement>(null);
+
+  // Reset scroll position to top when switching between Tinh chỉnh & Xử lý AI tabs
+  useEffect(() => {
+    if (scrollAreaRef.current) {
+      scrollAreaRef.current.scrollTop = 0;
+    }
+  }, [mainTab]);
 
   const toggleSection = (key: DevelopSectionKey) =>
     setOpenSections((s) => ({ ...s, [key]: !s[key] }));
@@ -368,19 +443,19 @@ export const AdjustPanel: React.FC = () => {
   }> = ({ id, title, icon, badge }) => (
     <button
       onClick={() => toggleSection(id)}
-      className="w-full flex items-center justify-between px-3 py-2 bg-[#F7F8FA] hover:bg-[#F1F3F6] text-left transition-colors"
+      className="w-full flex items-center justify-between px-3 py-2 bg-[#1A202B] hover:bg-[#222A38] text-left transition-colors"
     >
-      <span className="flex items-center gap-1.5 text-[11.5px] font-bold text-[#111827]">
+      <span className="flex items-center gap-1.5 text-[11.5px] font-bold text-[#F3F4F6]">
         {openSections[id] ? (
-          <ChevronDown className="w-3.5 h-3.5 text-[#6B7280]" />
+          <ChevronDown className="w-3.5 h-3.5 text-[#9CA3AF]" />
         ) : (
-          <ChevronRight className="w-3.5 h-3.5 text-[#6B7280]" />
+          <ChevronRight className="w-3.5 h-3.5 text-[#9CA3AF]" />
         )}
         {icon}
         {title}
       </span>
       {badge && (
-        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white border border-[#E5E7EB] text-[#2563EB]">
+        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#0D1117] border border-[#262E3D] text-[#60A5FA]">
           {badge}
         </span>
       )}
@@ -388,8 +463,10 @@ export const AdjustPanel: React.FC = () => {
   );
 
   return (
-    <aside className="w-[340px] shrink-0 bg-white border-l border-[#E5E7EB] flex flex-col h-full overflow-hidden">
+    <aside className="w-[312px] xl:w-[336px] shrink-0 bg-[#161B22] border-l border-[#262E3D] flex flex-col h-full overflow-hidden">
       <input
+        id="lut-upload-input"
+        name="lut-upload-input"
         ref={lutInputRef}
         type="file"
         accept=".cube,.CUBE"
@@ -398,60 +475,67 @@ export const AdjustPanel: React.FC = () => {
       />
 
       {/* STRICTLY SEPARATED 2-TAB SWITCHER: Tinh chỉnh vs Xử lý AI */}
-      <div className="p-2.5 border-b border-[#E5E7EB] space-y-2">
-        <div className="grid grid-cols-2 bg-[#F1F3F6] p-1 rounded-xl text-xs font-semibold">
+      <div className="p-2.5 border-b border-[#262E3D] space-y-2">
+        <div className="grid grid-cols-2 bg-[#0D1117] p-0.5 rounded-xl border border-[#262E3D] text-xs font-semibold">
           <button
             onClick={() => setMainTab('develop')}
-            className={`py-1.5 rounded-lg flex items-center justify-center gap-1.5 transition-all ${
+            className={`py-1.5 rounded-lg flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
               mainTab === 'develop'
-                ? 'bg-white text-[#111827] shadow-sm'
-                : 'text-[#6B7280] hover:text-[#111827]'
+                ? 'bg-[#1E2530] text-[#F3F4F6] shadow-sm'
+                : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
             }`}
           >
-            <Sliders className="w-3.5 h-3.5 text-[#2563EB]" />
+            <Sliders className="w-3.5 h-3.5 text-[#60A5FA]" />
             Tinh chỉnh
           </button>
           <button
             onClick={() => setMainTab('ai')}
-            className={`py-1.5 rounded-lg flex items-center justify-center gap-1.5 transition-all ${
+            className={`py-1.5 rounded-lg flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
               mainTab === 'ai'
-                ? 'bg-white text-[#111827] shadow-sm'
-                : 'text-[#6B7280] hover:text-[#111827]'
+                ? 'bg-[#1E2530] text-[#F3F4F6] shadow-sm'
+                : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5 text-violet-600" />
+            <Sparkles className="w-3.5 h-3.5 text-violet-400" />
             Xử lý AI
           </button>
         </div>
 
-        <div className="flex items-center justify-between px-0.5">
-          <span className="text-[10.5px] font-medium text-[#6B7280]">
+        <div className="flex items-center justify-between gap-2 px-0.5">
+          <span className="text-[10.5px] font-medium text-[#9CA3AF] truncate whitespace-nowrap">
             {mainTab === 'develop'
-              ? 'Lightroom Develop • WebGL2 120 FPS'
-              : 'AI Chân dung & Khử nhiễu • DirectX 12 GPU'}
+              ? 'Develop • WebGL2 GPU'
+              : 'AI Studio • DirectX 12'}
           </span>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             {mainTab === 'develop' && (
               <button
                 disabled={disabled}
                 onClick={() => setCropMode(!cropMode)}
-                className={`px-2 py-0.5 rounded text-[10.5px] font-semibold flex items-center gap-1 border disabled:opacity-40 ${
+                className={`px-2 py-0.5 rounded text-[10.5px] font-semibold flex items-center gap-1 border whitespace-nowrap shrink-0 disabled:opacity-35 ${
                   cropMode
-                    ? 'bg-[#2563EB] text-white border-[#2563EB]'
-                    : 'bg-[#F7F8FA] text-[#374151] border-[#E5E7EB]'
+                    ? 'bg-[#3B82F6] text-white border-[#3B82F6]'
+                    : 'bg-[#1E2530] text-[#D1D5DB] border-[#262E3D] hover:bg-[#262F3D]'
                 }`}
               >
-                <Crop className="w-3 h-3" />
+                <Crop className="w-3 h-3 shrink-0" />
                 Cắt
               </button>
             )}
             <button
               disabled={disabled}
-              onClick={resetActiveEdit}
-              className="px-1.5 py-0.5 rounded text-[10.5px] text-[#6B7280] hover:text-[#111827] hover:bg-[#F1F3F6] flex items-center gap-1 disabled:opacity-40"
+              onClick={() => {
+                if (readSynchronousPreferences().confirmReset) {
+                  if (!window.confirm('Đặt lại toàn bộ thông số chỉnh sửa của ảnh hiện tại về gốc?')) {
+                    return;
+                  }
+                }
+                resetActiveEdit();
+              }}
+              className="px-2 py-0.5 rounded text-[10.5px] text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-[#1E2530] flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-35"
               title="Đặt lại toàn bộ về gốc"
             >
-              <RotateCcw className="w-3 h-3" />
+              <RotateCcw className="w-3 h-3 shrink-0" />
               Đặt lại
             </button>
           </div>
@@ -461,11 +545,12 @@ export const AdjustPanel: React.FC = () => {
       {/* ================= TAB 1: TINH CHỈNH (LIGHTROOM DEVELOP — 100% SEPARATE FROM AI) ================= */}
       {mainTab === 'develop' ? (
         <div
+          ref={scrollAreaRef}
           className={`flex-1 overflow-y-auto ${disabled ? 'opacity-45 pointer-events-none' : ''}`}
         >
           {/* Live RGB Histogram (Web Worker) + Quick Jump Pills */}
-          <div className="p-2.5 space-y-2 border-b border-[#E5E7EB] bg-white">
-            <LiveHistogram data={histogram} />
+          <div className="p-2.5 space-y-2 border-b border-[#262E3D] bg-[#161B22]">
+            {showHistogramPref && <LiveHistogram data={histogram} />}
             <div className="flex flex-wrap gap-1">
               {(
                 [
@@ -481,10 +566,10 @@ export const AdjustPanel: React.FC = () => {
                 <button
                   key={key}
                   onClick={() => jumpToSection(key)}
-                  className={`px-2 py-0.5 rounded-md text-[10.5px] font-medium transition-colors ${
+                  className={`px-2 py-0.5 rounded-md text-[10.5px] font-medium transition-colors whitespace-nowrap ${
                     openSections[key]
-                      ? 'bg-[#EFF6FF] text-[#1D4ED8] font-semibold'
-                      : 'bg-[#F7F8FA] text-[#6B7280] hover:bg-[#F1F3F6] hover:text-[#111827]'
+                      ? 'bg-[#1E3A5F]/70 text-[#93C5FD] font-semibold border border-[#3B82F6]/30'
+                      : 'bg-[#1E2530] text-[#9CA3AF] hover:bg-[#262F3D] hover:text-[#F3F4F6] border border-transparent'
                   }`}
                 >
                   {label}
@@ -493,17 +578,17 @@ export const AdjustPanel: React.FC = () => {
             </div>
           </div>
 
-          <div className="divide-y divide-[#E5E7EB]">
+          <div className="divide-y divide-[#262E3D]">
             {/* 1. BASIC */}
             <section ref={(el) => { sectionRefs.current.basic = el; }}>
               <AccordionHeader
                 id="basic"
                 title="Cơ bản (Basic)"
-                icon={<Sun className="w-3.5 h-3.5 text-amber-500" />}
+                icon={<Sun className="w-3.5 h-3.5 text-amber-400" />}
                 badge={edit.preset_name ? edit.preset_name.slice(0, 14) : undefined}
               />
               {openSections.basic && (
-                <div className="p-3 space-y-2.5 bg-white">
+                <div className="p-3 space-y-2.5 bg-[#161B22]">
                   <SliderRow
                     label="Cường độ Preset / Màu"
                     value={edit.adjust.preset_amount}
@@ -519,8 +604,8 @@ export const AdjustPanel: React.FC = () => {
                       onClick={() => updateActiveXMP({ auto_tone: !xmp.auto_tone })}
                       className={`flex-1 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
                         xmp.auto_tone
-                          ? 'bg-[#2563EB] text-white border-[#2563EB]'
-                          : 'bg-[#F7F8FA] text-[#374151] border-[#E5E7EB] hover:bg-[#F1F3F6]'
+                          ? 'bg-[#3B82F6] text-white border-[#3B82F6]'
+                          : 'bg-[#1E2530] text-[#D1D5DB] border-[#262E3D] hover:bg-[#262F3D]'
                       }`}
                     >
                       Tự động sáng (Auto)
@@ -529,15 +614,15 @@ export const AdjustPanel: React.FC = () => {
                       onClick={() => updateActiveXMP({ convert_to_grayscale: !xmp.convert_to_grayscale })}
                       className={`flex-1 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
                         xmp.convert_to_grayscale
-                          ? 'bg-[#111827] text-white border-[#111827]'
-                          : 'bg-[#F7F8FA] text-[#374151] border-[#E5E7EB] hover:bg-[#F1F3F6]'
+                          ? 'bg-[#F3F4F6] text-[#0D1117] border-[#F3F4F6]'
+                          : 'bg-[#1E2530] text-[#D1D5DB] border-[#262E3D] hover:bg-[#262F3D]'
                       }`}
                     >
-                      Đen trắng (B&W)
+                      Đen trắng (B&amp;W)
                     </button>
                   </div>
 
-                  <div className="pt-1 border-t border-[#F1F3F6] space-y-2">
+                  <div className="pt-1.5 border-t border-[#262E3D] space-y-2">
                     <ColorGradientSlider
                       label="Nhiệt độ màu (Temp)"
                       value={xmp.temp}
@@ -560,7 +645,7 @@ export const AdjustPanel: React.FC = () => {
                     />
                   </div>
 
-                  <div className="pt-1 border-t border-[#F1F3F6] space-y-2">
+                  <div className="pt-1.5 border-t border-[#262E3D] space-y-2">
                     <ColorGradientSlider
                       label="Phơi sáng (Exposure)"
                       value={xmp.exposure}
@@ -625,7 +710,7 @@ export const AdjustPanel: React.FC = () => {
                     />
                   </div>
 
-                  <div className="pt-1 border-t border-[#F1F3F6] space-y-2">
+                  <div className="pt-1.5 border-t border-[#262E3D] space-y-2">
                     <ColorGradientSlider
                       label="Kết cấu (Texture)"
                       value={xmp.texture}
@@ -685,7 +770,7 @@ export const AdjustPanel: React.FC = () => {
                 badge={xmp.tone_curve_rgb.length > 0 ? `${xmp.tone_curve_rgb.length} điểm XMP` : undefined}
               />
               {openSections.curve && (
-                <div className="p-3 space-y-2 bg-white">
+                <div className="p-3 space-y-2 bg-[#161B22]">
                   <SliderRow label="Vùng sáng cao (Highlights)" value={xmp.parametric_highlights} min={-100} max={100} onChange={(v) => updateActiveXMP({ parametric_highlights: v })} onReset={() => updateActiveXMP({ parametric_highlights: 0 })} />
                   <SliderRow label="Vùng sáng (Lights)" value={xmp.parametric_lights} min={-100} max={100} onChange={(v) => updateActiveXMP({ parametric_lights: v })} onReset={() => updateActiveXMP({ parametric_lights: 0 })} />
                   <SliderRow label="Vùng tối trung (Darks)" value={xmp.parametric_darks} min={-100} max={100} onChange={(v) => updateActiveXMP({ parametric_darks: v })} onReset={() => updateActiveXMP({ parametric_darks: 0 })} />
@@ -709,8 +794,8 @@ export const AdjustPanel: React.FC = () => {
             <section ref={(el) => { sectionRefs.current.hsl = el; }}>
               <AccordionHeader id="hsl" title="Màu sắc HSL (8 kênh)" icon={<Palette className="w-3.5 h-3.5 text-pink-500" />} />
               {openSections.hsl && (
-                <div className="p-3 space-y-2.5 bg-white">
-                  <div className="grid grid-cols-4 bg-[#F1F3F6] p-0.5 rounded-lg text-[10.5px] font-semibold">
+                <div className="p-3 space-y-2.5 bg-[#161B22]">
+                  <div className="grid grid-cols-4 bg-[#0D1117] p-0.5 rounded-lg border border-[#262E3D] text-[10.5px] font-semibold">
                     {(
                       [
                         ['hsl_hue', 'Sắc độ'],
@@ -724,8 +809,8 @@ export const AdjustPanel: React.FC = () => {
                         onClick={() => setHslTab(k)}
                         className={`py-1 rounded-md transition-all ${
                           hslTab === k
-                            ? 'bg-white text-[#111827] shadow-sm'
-                            : 'text-[#6B7280] hover:text-[#111827]'
+                            ? 'bg-[#1E2530] text-[#F3F4F6] shadow-sm'
+                            : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
                         }`}
                       >
                         {lbl}
@@ -742,8 +827,8 @@ export const AdjustPanel: React.FC = () => {
                           ['hsl_lum', 'Độ sáng (Luminance)'],
                         ] as const
                       ).map(([propKey, groupTitle]) => (
-                        <div key={propKey} className="space-y-2 pt-1.5 first:pt-0 border-t first:border-t-0 border-[#F1F3F6]">
-                          <div className="text-[10px] font-bold uppercase tracking-wide text-[#6B7280]">
+                        <div key={propKey} className="space-y-2 pt-1.5 first:pt-0 border-t first:border-t-0 border-[#262E3D]">
+                          <div className="text-[10px] font-bold uppercase tracking-wide text-[#9CA3AF]">
                             {groupTitle}
                           </div>
                           {HSL_CHANNELS.map((ch) => {
@@ -795,7 +880,7 @@ export const AdjustPanel: React.FC = () => {
             <section ref={(el) => { sectionRefs.current.grading = el; }}>
               <AccordionHeader id="grading" title="Phân màu (Color Grading)" icon={<Sparkles className="w-3.5 h-3.5 text-indigo-500" />} />
               {openSections.grading && (
-                <div className="p-3 space-y-2 bg-white">
+                <div className="p-3 space-y-2 bg-[#161B22]">
                   <div className="flex items-center justify-between text-[10.5px] font-bold text-[#6B7280] uppercase">
                     <span>Vùng tối (Shadows)</span>
                     <span className="w-4 h-4 rounded-full border border-black/15" style={{ backgroundColor: shadowSwatch }} />
@@ -830,10 +915,10 @@ export const AdjustPanel: React.FC = () => {
                 badge={activeLutId ? `${lutStrength}%` : undefined}
               />
               {openSections.lut && (
-                <div className="p-3 space-y-2.5 bg-white">
+                <div className="p-3 space-y-2.5 bg-[#161B22]">
                   <button
                     onClick={() => lutInputRef.current?.click()}
-                    className="w-full py-1.5 px-2.5 rounded-lg border border-dashed border-[#93C5FD] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#1D4ED8] text-[11px] font-semibold flex items-center justify-center gap-1.5"
+                    className="w-full py-1.5 px-2.5 rounded-lg border border-dashed border-[#3B82F6]/50 bg-[#1E3A5F]/35 hover:bg-[#1E3A5F]/60 text-[#93C5FD] text-[11px] font-semibold flex items-center justify-center gap-1.5"
                   >
                     <Upload className="w-3.5 h-3.5" />
                     Nạp file 3D LUT (.cube)
@@ -845,7 +930,7 @@ export const AdjustPanel: React.FC = () => {
                         <button
                           onClick={() => setActiveLutId(null)}
                           className={`px-2 py-1 rounded-md text-left text-[11px] font-medium ${
-                            !activeLutId ? 'bg-[#111827] text-white' : 'bg-[#F7F8FA] text-[#374151] hover:bg-[#F1F3F6]'
+                            !activeLutId ? 'bg-[#3B82F6] text-white' : 'bg-[#1E2530] text-[#D1D5DB] hover:bg-[#262F3D]'
                           }`}
                         >
                           Không dùng 3D LUT
@@ -856,8 +941,8 @@ export const AdjustPanel: React.FC = () => {
                             onClick={() => setActiveLutId(lut.id)}
                             className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center justify-between cursor-pointer ${
                               activeLutId === lut.id
-                                ? 'bg-[#2563EB] text-white'
-                                : 'bg-[#F7F8FA] text-[#111827] hover:bg-[#F1F3F6]'
+                                ? 'bg-[#3B82F6] text-white'
+                                : 'bg-[#1E2530] text-[#E5E7EB] hover:bg-[#262F3D]'
                             }`}
                           >
                             <span className="truncate">
@@ -898,7 +983,7 @@ export const AdjustPanel: React.FC = () => {
             <section ref={(el) => { sectionRefs.current.detail = el; }}>
               <AccordionHeader id="detail" title="Chi tiết & Hiệu ứng (Detail)" icon={<Wand2 className="w-3.5 h-3.5 text-sky-600" />} />
               {openSections.detail && (
-                <div className="p-3 space-y-2 bg-white">
+                <div className="p-3 space-y-2 bg-[#161B22]">
                   <SliderRow label="Độ nét (Sharpening)" value={xmp.sharpness} min={0} max={150} onChange={(v) => updateActiveXMP({ sharpness: v })} onReset={() => updateActiveXMP({ sharpness: 0 })} />
                   <SliderRow label="Mặt nạ biên (Masking)" value={xmp.sharpen_edge_masking} min={0} max={100} onChange={(v) => updateActiveXMP({ sharpen_edge_masking: v })} onReset={() => updateActiveXMP({ sharpen_edge_masking: 0 })} />
                   <SliderRow label="Tối 4 góc (Vignette)" value={xmp.vignette_amount} min={-100} max={100} onChange={(v) => updateActiveXMP({ vignette_amount: v })} onReset={() => updateActiveXMP({ vignette_amount: 0 })} />
@@ -910,7 +995,7 @@ export const AdjustPanel: React.FC = () => {
             <section ref={(el) => { sectionRefs.current.calibration = el; }}>
               <AccordionHeader id="calibration" title="Hiệu chỉnh Camera (Calibration)" icon={<Camera className="w-3.5 h-3.5 text-emerald-600" />} />
               {openSections.calibration && (
-                <div className="p-3 space-y-2 bg-white">
+                <div className="p-3 space-y-2 bg-[#161B22]">
                   <SliderRow label="Shadow Tint" value={xmp.shadow_tint} min={-100} max={100} onChange={(v) => updateActiveXMP({ shadow_tint: v })} onReset={() => updateActiveXMP({ shadow_tint: 0 })} />
                   <SliderRow label="Red Primary Hue" dotColor="#EF4444" value={xmp.cal_red_hue} min={-100} max={100} onChange={(v) => updateActiveXMP({ cal_red_hue: v })} onReset={() => updateActiveXMP({ cal_red_hue: 0 })} />
                   <SliderRow label="Red Primary Sat" dotColor="#EF4444" value={xmp.cal_red_sat} min={-100} max={100} onChange={(v) => updateActiveXMP({ cal_red_sat: v })} onReset={() => updateActiveXMP({ cal_red_sat: 0 })} />
@@ -926,20 +1011,22 @@ export const AdjustPanel: React.FC = () => {
       ) : (
         /* ================= TAB 2: XỬ LÝ AI (100% SEPARATE AI STUDIO) ================= */
         <div
-          className={`flex-1 overflow-y-auto p-3.5 space-y-4 ${
+          ref={scrollAreaRef}
+          className={`flex-1 overflow-y-auto p-3 space-y-3.5 ${
             disabled ? 'opacity-45 pointer-events-none' : ''
           }`}
         >
           {/* Neural AI Auto-Develop Studio (BiSeNet Skin + Google MUSIQ + CLIP-IQA+ + Zero-DCE++) */}
-          <section className="p-3 rounded-xl bg-gradient-to-br from-violet-50/95 to-indigo-50/80 border border-violet-200 space-y-2.5 shadow-sm">
+          <section className="p-3 rounded-xl bg-[#1A1F2E] border border-violet-500/30 space-y-2.5 shadow-sm">
             <div className="flex items-start justify-between gap-2">
               <div className="space-y-0.5">
-                <div className="text-xs font-bold text-violet-950 flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-violet-600 shrink-0" />
-                  Tự động Cân sáng & Màu Neural AI
+                <div className="text-xs font-bold text-[#F3F4F6] flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                  Tự động Cân sáng &amp; Màu Neural AI
                 </div>
-                <p className="text-[10.5px] text-violet-900/85 leading-snug">
-                  Tách da mặt thật bằng <b>BiSeNet</b>, chấm điểm <b>Google MUSIQ + CLIP-IQA+</b> & tự động tách nền HSL + S-Curve chuẩn Studio.
+                <p className="text-[10.5px] text-[#9CA3AF] leading-snug">
+                  Tách da mặt thật bằng <b className="text-[#E5E7EB]">BiSeNet</b>, chấm điểm{' '}
+                  <b className="text-[#E5E7EB]">MUSIQ + CLIP-IQA+</b> &amp; tối ưu đa vòng chuẩn Studio.
                 </p>
               </div>
               {currentReport && (
@@ -952,7 +1039,153 @@ export const AdjustPanel: React.FC = () => {
               )}
             </div>
 
-            {/* 6 AI Preset Modes (1-click instant live switch when already analyzed) */}
+            {/* Quality Mode Selector: Quick / Balanced / Deep AI */}
+            <div className="space-y-1.5">
+              <div className="grid grid-cols-3 bg-[#0D1117] p-0.5 rounded-lg border border-[#262E3D] text-[10.5px] font-bold">
+                {(
+                  [
+                    ['quick', 'Quick'],
+                    ['balanced', 'Balanced'],
+                    ['deep', 'Deep AI'],
+                  ] as Array<[AutoDevelopQualityMode, string]>
+                ).map(([qm, qLabel]) => (
+                  <button
+                    key={qm}
+                    disabled={analyzingSingle || analyzingBatch !== null}
+                    onClick={() => setDeepSettings((s) => ({ ...s, qualityMode: qm }))}
+                    className={`py-1 rounded-md transition-all ${
+                      deepSettings.qualityMode === qm
+                        ? qm === 'deep'
+                          ? 'bg-indigo-600 text-white shadow-sm'
+                          : 'bg-violet-600 text-white shadow-sm'
+                        : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                    }`}
+                  >
+                    {qLabel}
+                  </button>
+                ))}
+              </div>
+
+              {deepSettings.qualityMode === 'deep' && (
+                <div className="p-2.5 rounded-lg bg-[#0D1117] border border-indigo-500/30 space-y-2 text-[10.5px]">
+                  <div className="space-y-1">
+                    <label htmlFor="deep-ai-preset-select" className="font-semibold text-[#E5E7EB] block">
+                      Preset ưu tiên chất lượng
+                    </label>
+                    <select
+                      id="deep-ai-preset-select"
+                      name="deep-ai-preset-select"
+                      value={deepSettings.deepPreset}
+                      onChange={(e) =>
+                        setDeepSettings((s) => ({
+                          ...s,
+                          deepPreset: e.target.value as DeepAIPresetId,
+                        }))
+                      }
+                      className="w-full px-2 py-1 bg-[#161B22] border border-[#262E3D] rounded-md text-[10.5px] text-[#F3F4F6]"
+                    >
+                      {(Object.keys(DEEP_AI_PRESET_META) as DeepAIPresetId[]).map((pid) => (
+                        <option key={pid} value={pid}>
+                          {DEEP_AI_PRESET_META[pid].label}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[10px] text-[#9CA3AF] leading-snug">
+                      {DEEP_AI_PRESET_META[deepSettings.deepPreset].description}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowDeepAdvanced((v) => !v)}
+                    className="w-full flex items-center justify-between text-[10.5px] font-semibold text-indigo-400 hover:text-indigo-300 pt-0.5"
+                  >
+                    <span>Cài đặt nâng cao Deep AI</span>
+                    {showDeepAdvanced ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+
+                  {showDeepAdvanced && (
+                    <div className="space-y-1.5 pt-1 border-t border-[#262E3D]">
+                      <SliderRow
+                        label="Số phương án (Candidates)"
+                        value={deepSettings.maxCandidates}
+                        min={4}
+                        max={16}
+                        onChange={(v) => setDeepSettings((s) => ({ ...s, maxCandidates: v }))}
+                        onReset={() => setDeepSettings((s) => ({ ...s, maxCandidates: 10 }))}
+                      />
+                      <SliderRow
+                        label="Số vòng tinh chỉnh"
+                        value={deepSettings.refinementRounds}
+                        min={0}
+                        max={4}
+                        onChange={(v) => setDeepSettings((s) => ({ ...s, refinementRounds: v }))}
+                        onReset={() => setDeepSettings((s) => ({ ...s, refinementRounds: 2 }))}
+                      />
+                      <SliderRow
+                        label="Giới hạn thời gian suy luận"
+                        value={deepSettings.maxInferenceTime}
+                        min={5}
+                        max={60}
+                        suffix="s"
+                        onChange={(v) => setDeepSettings((s) => ({ ...s, maxInferenceTime: v }))}
+                        onReset={() => setDeepSettings((s) => ({ ...s, maxInferenceTime: 25 }))}
+                      />
+                      <SliderRow
+                        label="Số ảnh Deep đồng thời"
+                        value={deepSettings.maxConcurrentDeep}
+                        min={1}
+                        max={4}
+                        onChange={(v) => setDeepSettings((s) => ({ ...s, maxConcurrentDeep: v }))}
+                        onReset={() => setDeepSettings((s) => ({ ...s, maxConcurrentDeep: 1 }))}
+                      />
+                      <label className="flex items-center gap-1.5 cursor-pointer text-[#D1D5DB]">
+                        <input
+                          type="checkbox"
+                          checked={deepSettings.neuralScoring}
+                          onChange={(e) =>
+                            setDeepSettings((s) => ({ ...s, neuralScoring: e.target.checked }))
+                          }
+                          className="rounded accent-indigo-500"
+                        />
+                        Chấm điểm Neural AI (MUSIQ + CLIP-IQA+)
+                      </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer text-[#D1D5DB]">
+                        <input
+                          type="checkbox"
+                          checked={deepSettings.earlyStopping}
+                          onChange={(e) =>
+                            setDeepSettings((s) => ({ ...s, earlyStopping: e.target.checked }))
+                          }
+                          className="rounded accent-indigo-500"
+                        />
+                        Dừng sớm khi mức cải thiện hội tụ
+                      </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer text-[#D1D5DB]">
+                        <input
+                          type="checkbox"
+                          checked={deepSettings.preserveOriginalIfWorse}
+                          onChange={(e) =>
+                            setDeepSettings((s) => ({
+                              ...s,
+                              preserveOriginalIfWorse: e.target.checked,
+                            }))
+                          }
+                          className="rounded accent-indigo-500"
+                        />
+                        Giữ ảnh gốc nếu kết quả kém hơn
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* 6 AI Preset Modes */}
             <div className="grid grid-cols-3 gap-1">
               {(
                 [
@@ -970,8 +1203,8 @@ export const AdjustPanel: React.FC = () => {
                   onClick={() => handleSelectAiMode(mKey)}
                   className={`py-1 px-1.5 rounded-md text-[10.5px] font-semibold transition-all border ${
                     aiMode === mKey
-                      ? 'bg-violet-600 text-white border-violet-600 shadow-sm'
-                      : 'bg-white text-[#374151] border-violet-200/80 hover:bg-violet-50'
+                      ? 'bg-violet-600 text-white border-violet-500 shadow-sm'
+                      : 'bg-[#0D1117] text-[#D1D5DB] border-[#262E3D] hover:bg-[#1E2530]'
                   }`}
                 >
                   {mLabel}
@@ -980,7 +1213,7 @@ export const AdjustPanel: React.FC = () => {
             </div>
 
             {aiMode === 'custom' && (
-              <div className="p-2 rounded-lg bg-white/90 border border-violet-200/80 space-y-1.5">
+              <div className="p-2 rounded-lg bg-[#0D1117] border border-[#262E3D] space-y-1.5">
                 <SliderRow
                   label="Độ mạnh thuật toán"
                   value={Math.round(customPrefs.strength * 100)}
@@ -1014,7 +1247,7 @@ export const AdjustPanel: React.FC = () => {
               <button
                 disabled={disabled || analyzingSingle || analyzingBatch !== null}
                 onClick={() => runAndApplySinglePhoto(aiMode)}
-                className="flex-1 py-2 px-3 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[11.5px] font-bold flex items-center justify-center gap-1.5 shadow-sm transition-colors disabled:opacity-50"
+                className="flex-1 py-2 px-3 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[11.5px] font-bold flex items-center justify-center gap-1.5 shadow-sm transition-colors disabled:opacity-45"
               >
                 {analyzingSingle ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1026,7 +1259,7 @@ export const AdjustPanel: React.FC = () => {
               {currentReport && activePhotoId && (
                 <button
                   onClick={() => removeAiAutoDevelop(activePhotoId)}
-                  className="px-2.5 py-2 rounded-lg bg-white hover:bg-red-50 border border-violet-200 hover:border-red-300 text-[#4B5563] hover:text-red-600 text-[11px] font-semibold transition-colors"
+                  className="px-2.5 py-2 rounded-lg bg-[#0D1117] hover:bg-red-500/15 border border-[#262E3D] hover:border-red-500/40 text-[#9CA3AF] hover:text-red-300 text-[11px] font-semibold transition-colors"
                   title="Gỡ lớp cân màu AI, trả về trạng thái trước đó"
                 >
                   Gỡ AI
@@ -1036,7 +1269,7 @@ export const AdjustPanel: React.FC = () => {
 
             {/* Live 120 FPS WebGL2 AI Intensity Slider */}
             {currentReport && activePhotoId && !currentReport.preservedOriginal && (
-              <div className="p-2 rounded-lg bg-white/90 border border-violet-200/90">
+              <div className="p-2 rounded-lg bg-[#0D1117] border border-[#262E3D]">
                 <SliderRow
                   label="Cường độ lớp màu AI (120 FPS)"
                   value={currentAiIntensity}
@@ -1051,23 +1284,23 @@ export const AdjustPanel: React.FC = () => {
 
             {optProgress && (
               <div className="space-y-1">
-                <div className="flex items-center justify-between text-[10px] text-violet-900 font-medium gap-1.5">
+                <div className="flex items-center justify-between text-[10px] text-violet-300 font-medium gap-1.5">
                   <span className="truncate">{optProgress.stage}</span>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <span className="tabular-nums">{optProgress.percent}%</span>
                     {analyzingBatch !== null && autoDevelopProgress?.job_id && (
                       <button
                         onClick={() => api.cancelAutoDevelopJob(autoDevelopProgress.job_id)}
-                        className="px-1.5 py-0.5 rounded bg-red-100 hover:bg-red-200 text-red-700 font-semibold"
+                        className="px-1.5 py-0.5 rounded bg-red-500/20 hover:bg-red-500/35 text-red-300 font-semibold"
                       >
                         Hủy
                       </button>
                     )}
                   </div>
                 </div>
-                <div className="h-1.5 rounded-full bg-violet-200 overflow-hidden">
+                <div className="h-1.5 rounded-full bg-[#0D1117] overflow-hidden">
                   <div
-                    className="h-full bg-violet-600 transition-all duration-150"
+                    className="h-full bg-violet-500 transition-all duration-150"
                     style={{ width: `${optProgress.percent}%` }}
                   />
                 </div>
@@ -1075,49 +1308,67 @@ export const AdjustPanel: React.FC = () => {
             )}
 
             {currentReport && (
-              <div className="p-2.5 rounded-lg bg-white/95 border border-violet-200/80 space-y-2">
+              <div className="p-2.5 rounded-lg bg-[#0D1117] border border-[#262E3D] space-y-2">
                 <div className="flex items-center justify-between text-[10.5px]">
-                  <span className="font-semibold text-[#374151]">
+                  <span className="font-semibold text-[#D1D5DB]">
                     Chất lượng:{' '}
-                    <b className="text-[#6B7280]">{currentReport.originalScore.total}</b> →{' '}
-                    <b className="text-emerald-600">{currentReport.optimizedScore.total}</b>
+                    <b className="text-[#9CA3AF]">{currentReport.originalScore.total}</b> →{' '}
+                    <b className="text-emerald-400">{currentReport.optimizedScore.total}</b>
                     {currentReport.improvement > 0 && (
-                      <span className="text-emerald-600 font-bold">
+                      <span className="text-emerald-400 font-bold">
                         {' '}
                         (+{currentReport.improvement})
                       </span>
                     )}
                   </span>
-                  <span className="text-[9.5px] text-[#6B7280] tabular-nums truncate max-w-[145px]" title={currentReport.modelAvailability.activeRuntimeLabel}>
-                    {currentReport.elapsedMs}ms • {currentReport.modelAvailability.activeRuntimeLabel}
+                  <span className="text-[10px] text-[#9CA3AF] tabular-nums shrink-0">
+                    {currentReport.elapsedMs} ms
                   </span>
                 </div>
 
-                {/* Real Neural MUSIQ & CLIP-IQA+ Scores + 5-Objective Mini Bars */}
-                <div className="grid grid-cols-2 gap-1.5 text-[10px] bg-[#F8FAFC] p-1.5 rounded border border-[#E5E7EB]">
+                <div className="text-[9.5px] text-[#9CA3AF] leading-snug">
+                  Engine: <span className="text-[#D1D5DB]">{currentReport.modelAvailability.activeRuntimeLabel}</span>
+                </div>
+
+                {/* Real Neural MUSIQ & CLIP-IQA+ Scores */}
+                <div className="grid grid-cols-2 gap-1.5 text-[10px] bg-[#161B22] p-1.5 rounded border border-[#262E3D]">
                   <div>
-                    <span className="text-[#6B7280]">Google MUSIQ: </span>
-                    <b className="text-[#111827]">
+                    <span className="text-[#9CA3AF]">Google MUSIQ: </span>
+                    <b className="text-[#F3F4F6]">
                       {currentReport.optimizedScore.musiqScore ?? currentReport.optimizedScore.technical}
                     </b>
                   </div>
                   <div>
-                    <span className="text-[#6B7280]">CLIP-IQA+ Thẩm mỹ: </span>
-                    <b className="text-[#111827]">
+                    <span className="text-[#9CA3AF]">CLIP-IQA+: </span>
+                    <b className="text-[#F3F4F6]">
                       {currentReport.optimizedScore.qAlignScore ?? currentReport.optimizedScore.aesthetic}
                     </b>
                   </div>
                   <div>
-                    <span className="text-[#6B7280]">Màu & Da thật: </span>
-                    <b className="text-emerald-700">{currentReport.optimizedScore.naturalColor}/100</b>
+                    <span className="text-[#9CA3AF]">Màu &amp; Da thật: </span>
+                    <b className="text-emerald-400">{currentReport.optimizedScore.naturalColor}/100</b>
                   </div>
                   <div>
-                    <span className="text-[#6B7280]">Cân bằng sáng: </span>
-                    <b className="text-[#2563EB]">{currentReport.optimizedScore.exposureBalance}/100</b>
+                    <span className="text-[#9CA3AF]">Cân bằng sáng: </span>
+                    <b className="text-[#60A5FA]">{currentReport.optimizedScore.exposureBalance}/100</b>
                   </div>
                 </div>
 
-                <p className="text-[10.5px] text-[#374151] leading-relaxed">
+                {/* Deep AI Telemetry */}
+                <div className="flex flex-wrap items-center gap-1.5 text-[9.5px] text-[#9CA3AF]">
+                  <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 font-semibold uppercase">
+                    {currentReport.qualityMode || 'balanced'}
+                  </span>
+                  <span>
+                    {currentReport.candidatesTested} phương án • {currentReport.refinementRounds ?? 0} vòng
+                  </span>
+                  {typeof currentReport.inferenceCount === 'number' && currentReport.inferenceCount > 0 && (
+                    <span>• {currentReport.inferenceCount} lượt AI</span>
+                  )}
+                  <span>• {currentReport.optimizedScore.evaluatorBackend}</span>
+                </div>
+
+                <p className="text-[10.5px] text-[#D1D5DB] leading-relaxed">
                   {currentReport.analysis.summaryVi}
                 </p>
 
@@ -1125,7 +1376,7 @@ export const AdjustPanel: React.FC = () => {
                   {currentReport.analysis.tags.map((tag, i) => (
                     <span
                       key={i}
-                      className="px-1.5 py-0.5 rounded bg-violet-100 text-violet-900 text-[10px] font-semibold"
+                      className="px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-500/25 text-violet-300 text-[10px] font-semibold"
                     >
                       {tag}
                     </span>
@@ -1133,7 +1384,7 @@ export const AdjustPanel: React.FC = () => {
                 </div>
 
                 {!currentReport.preservedOriginal && (
-                  <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-[#4B5563] tabular-nums pt-1 border-t border-[#F1F3F6]">
+                  <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-[#9CA3AF] tabular-nums pt-1 border-t border-[#262E3D]">
                     {currentReport.appliedParams.exposure !== 0 && (
                       <span>
                         EV:{' '}
@@ -1193,31 +1444,31 @@ export const AdjustPanel: React.FC = () => {
                 )}
 
                 {currentReport.recommendedEnhancements.restormerDenoise && (
-                  <div className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+                  <div className="text-[10px] text-amber-300 bg-amber-500/15 border border-amber-500/30 rounded px-2 py-1">
                     Gợi ý: Ảnh có nhiễu ISO cao — bạn có thể kéo thanh <b>Khử nhiễu AI</b> bên dưới.
                   </div>
                 )}
               </div>
             )}
 
-            <div className="pt-1 border-t border-violet-200/80 space-y-1.5">
+            <div className="pt-1.5 border-t border-[#262E3D] space-y-1.5">
               <button
                 disabled={photos.length === 0 || analyzingBatch !== null}
                 onClick={() => handleAnalyzeBatchAlbum(false)}
-                className="w-full py-1.5 px-2.5 rounded-lg bg-white hover:bg-violet-100/70 border border-violet-300 text-violet-900 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                className="w-full py-1.5 px-2.5 rounded-lg bg-[#0D1117] hover:bg-violet-500/15 border border-violet-500/35 text-violet-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45"
               >
                 {analyzingBatch === 'auto' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
-                  <Sparkles className="w-3.5 h-3.5 text-violet-600" />
+                  <Sparkles className="w-3.5 h-3.5 text-violet-400" />
                 )}
-                Tự động Cân sáng & Màu cả Album ({photos.length} ảnh)
+                Tự động Cân sáng &amp; Màu cả Album ({photos.length} ảnh)
               </button>
 
               <button
                 disabled={photos.length <= 1 || !activePhoto || analyzingBatch !== null}
                 onClick={() => handleAnalyzeBatchAlbum(true)}
-                className="w-full py-1.5 px-2.5 rounded-lg bg-white hover:bg-indigo-50 border border-indigo-300 text-indigo-800 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                className="w-full py-1.5 px-2.5 rounded-lg bg-[#0D1117] hover:bg-indigo-500/15 border border-indigo-500/35 text-indigo-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45"
                 title="Dùng độ sáng vùng mặt và cân bằng trắng của ảnh hiện tại làm chuẩn để cân đồng đều toàn bộ Album"
               >
                 {analyzingBatch === 'match' ? (
@@ -1225,24 +1476,26 @@ export const AdjustPanel: React.FC = () => {
                 ) : (
                   <Palette className="w-3.5 h-3.5" />
                 )}
-                Khớp sáng & màu Album theo ảnh này (AI Match)
+                Khớp sáng &amp; màu Album theo ảnh này (AI Match)
               </button>
             </div>
           </section>
 
           {/* Identity Lock & Dual-AI Face Detection */}
-          <section className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2.5">
+          <section className="p-3 rounded-xl bg-[#162120] border border-emerald-500/25 space-y-2.5">
             <div className="flex items-start justify-between gap-2">
               <div className="space-y-0.5">
-                <div className="text-xs font-bold text-emerald-950 flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <div className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                   Khoá nét mặt gốc (Giữ ngũ quan)
                 </div>
-                <p className="text-[10.5px] text-emerald-800/90 leading-snug">
+                <p className="text-[10.5px] text-[#9CA3AF] leading-snug">
                   Cấm AI làm biến dạng mắt, mũi, khuôn miệng và giữ nguyên nốt ruồi duyên tự nhiên.
                 </p>
               </div>
               <input
+                id="preserve-identity-toggle"
+                name="preserve-identity-toggle"
                 type="checkbox"
                 checked={edit.beauty.preserve_identity !== false}
                 onChange={(e) => {
@@ -1250,23 +1503,25 @@ export const AdjustPanel: React.FC = () => {
                   updateActiveBeauty({ preserve_identity: locked });
                   updateActiveEnhance({ preserve_identity: locked });
                 }}
-                className="rounded text-emerald-600 cursor-pointer mt-1"
+                className="rounded accent-emerald-500 cursor-pointer mt-1"
               />
             </div>
 
-            <div className="pt-2 border-t border-emerald-200/80 space-y-2">
+            <div className="pt-2 border-t border-emerald-500/20 space-y-2">
               <select
+                id="face-detector-select"
+                name="face-detector-select"
                 value={edit.beauty.detector_mode || 'ensemble_sota'}
                 onChange={(e) => {
                   setShowFaceBoxes(true);
                   updateActiveBeauty({ detector_mode: e.target.value as FaceDetectorMode });
                 }}
-                className="w-full px-2 py-1.5 rounded-lg bg-white border border-emerald-300 text-[11px] font-semibold text-[#111827]"
+                className="w-full px-2 py-1.5 rounded-lg bg-[#0D1117] border border-[#262E3D] text-[11px] font-semibold text-[#F3F4F6]"
               >
                 <option value="ensemble_sota">Kết hợp kép: RetinaFace-10G + YOLOv8 (Chuẩn nhất)</option>
                 <option value="retinaface_hd">RetinaFace-10G Đa tầng SAHI (Ảnh tập thể)</option>
                 <option value="retinaface_10g">InsightFace RetinaFace-10G (Góc nghiêng)</option>
-                <option value="yoloface_8n">Ultralytics YOLOv8-Face (Siêu nhanh 9ms)</option>
+                <option value="yoloface_8n">Ultralytics YOLOv8-Face (Nhanh)</option>
               </select>
 
               <SliderRow
@@ -1283,8 +1538,8 @@ export const AdjustPanel: React.FC = () => {
               />
 
               <div className="flex items-center justify-between text-[11px] pt-1">
-                <span className="font-bold text-emerald-950 flex items-center gap-1">
-                  <Users className="w-3.5 h-3.5 text-emerald-700" />
+                <span className="font-bold text-emerald-300 flex items-center gap-1">
+                  <Users className="w-3.5 h-3.5 text-emerald-400" />
                   Chọn mặt ({detectedFaces.filter((f) => f.selected !== false).length}/
                   {detectedFaces.length})
                 </span>
@@ -1316,8 +1571,8 @@ export const AdjustPanel: React.FC = () => {
                         title="Bấm: Bật/tắt mặt này • Nhấp đúp: Chỉ sửa riêng mặt này"
                         className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 border ${
                           isSel
-                            ? 'bg-[#2563EB] text-white border-[#2563EB]'
-                            : 'bg-white text-[#6B7280] border-[#D1D5DB]'
+                            ? 'bg-[#3B82F6] text-white border-[#3B82F6]'
+                            : 'bg-[#0D1117] text-[#9CA3AF] border-[#262E3D]'
                         }`}
                       >
                         {isSel && <Check className="w-3 h-3" />}
@@ -1334,7 +1589,7 @@ export const AdjustPanel: React.FC = () => {
                   className={`flex-1 py-1.5 px-2.5 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 ${
                     manualFaceMode
                       ? 'bg-emerald-600 text-white shadow-sm'
-                      : 'bg-white border border-emerald-300 text-emerald-900 hover:bg-emerald-100/60'
+                      : 'bg-[#0D1117] border border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/15'
                   }`}
                 >
                   <PlusSquare className="w-3.5 h-3.5" />
@@ -1345,7 +1600,7 @@ export const AdjustPanel: React.FC = () => {
                   (edit.beauty.unselected_faces?.length || 0) > 0) && (
                   <button
                     onClick={resetManualFaces}
-                    className="px-2.5 py-1.5 rounded-lg bg-white border border-emerald-200 text-[11px] text-[#6B7280] hover:text-red-600"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#0D1117] border border-[#262E3D] text-[11px] text-[#9CA3AF] hover:text-red-400"
                   >
                     Đặt lại
                   </button>
@@ -1355,13 +1610,15 @@ export const AdjustPanel: React.FC = () => {
           </section>
 
           {/* Portrait Beauty AI */}
-          <section className="space-y-2.5 bg-[#F7F8FA] p-3 rounded-xl border border-[#E5E7EB]/80">
+          <section className="space-y-2.5 bg-[#1E2530]/60 p-3 rounded-xl border border-[#262E3D]">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold text-[#111827] flex items-center gap-1.5">
-                <UserCheck className="w-3.5 h-3.5 text-rose-500" />
+              <h3 className="text-xs font-bold text-[#F3F4F6] flex items-center gap-1.5">
+                <UserCheck className="w-3.5 h-3.5 text-rose-400" />
                 Làm đẹp chân dung AI
               </h3>
               <input
+                id="portrait-beauty-toggle"
+                name="portrait-beauty-toggle"
                 type="checkbox"
                 checked={edit.beauty.enabled}
                 onChange={(e) => {
@@ -1372,15 +1629,17 @@ export const AdjustPanel: React.FC = () => {
                     skin_brighten: on && edit.beauty.skin_brighten === 0 ? 25 : edit.beauty.skin_brighten,
                   });
                 }}
-                className="rounded text-[#2563EB] cursor-pointer"
+                className="rounded accent-[#3B82F6] cursor-pointer"
               />
             </div>
 
             {parsingInstalled.length > 0 && (
               <select
+                id="face-parsing-model-select"
+                name="face-parsing-model-select"
                 value={activeParsing?.id || ''}
                 onChange={(e) => handleQuickSwitchModel('face_parsing', e.target.value)}
-                className="w-full px-2 py-1 rounded-md bg-white border border-[#E5E7EB] text-[10.5px] font-medium"
+                className="w-full px-2 py-1 rounded-md bg-[#0D1117] border border-[#262E3D] text-[#E5E7EB] text-[10.5px] font-medium"
               >
                 {parsingInstalled.map((m) => (
                   <option key={m.id} value={m.id}>
@@ -1399,15 +1658,15 @@ export const AdjustPanel: React.FC = () => {
           </section>
 
           {/* Face Restore & AI Denoise */}
-          <section className="space-y-2.5 bg-[#F7F8FA] p-3 rounded-xl border border-[#E5E7EB]/80">
+          <section className="space-y-2.5 bg-[#1E2530]/60 p-3 rounded-xl border border-[#262E3D]">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold text-[#111827] flex items-center gap-1.5">
-                <Wand2 className="w-3.5 h-3.5 text-violet-600" />
-                Phục hồi nét mặt & Khử nhiễu AI
+              <h3 className="text-xs font-bold text-[#F3F4F6] flex items-center gap-1.5">
+                <Wand2 className="w-3.5 h-3.5 text-violet-400" />
+                Phục hồi nét mặt &amp; Khử nhiễu AI
               </h3>
               <button
                 onClick={() => setSettingsModalOpen(true)}
-                className="text-[10.5px] text-[#2563EB] hover:underline flex items-center gap-0.5 font-medium"
+                className="text-[10.5px] text-[#60A5FA] hover:underline flex items-center gap-0.5 font-medium"
               >
                 <Settings className="w-3 h-3" />
                 Tải Model
@@ -1416,9 +1675,11 @@ export const AdjustPanel: React.FC = () => {
 
             {restoreInstalled.length > 0 && (
               <select
+                id="face-restore-model-select"
+                name="face-restore-model-select"
                 value={activeRestore?.id || ''}
                 onChange={(e) => handleQuickSwitchModel('face_restore', e.target.value)}
-                className="w-full px-2 py-1 rounded-md bg-white border border-[#E5E7EB] text-[10.5px] font-medium"
+                className="w-full px-2 py-1 rounded-md bg-[#0D1117] border border-[#262E3D] text-[#E5E7EB] text-[10.5px] font-medium"
               >
                 {restoreInstalled.map((m) => (
                   <option key={m.id} value={m.id}>
@@ -1436,9 +1697,11 @@ export const AdjustPanel: React.FC = () => {
 
             {denoiseInstalled.length > 0 && (
               <select
+                id="ai-denoise-model-select"
+                name="ai-denoise-model-select"
                 value={activeDenoise?.id || ''}
                 onChange={(e) => handleQuickSwitchModel('ai_denoise', e.target.value)}
-                className="w-full px-2 py-1 rounded-md bg-white border border-[#E5E7EB] text-[10.5px] font-medium"
+                className="w-full px-2 py-1 rounded-md bg-[#0D1117] border border-[#262E3D] text-[#E5E7EB] text-[10.5px] font-medium"
               >
                 {denoiseInstalled.map((m) => (
                   <option key={m.id} value={m.id}>
@@ -1455,11 +1718,11 @@ export const AdjustPanel: React.FC = () => {
       )}
 
       {/* Footer Sync Button */}
-      <div className="p-2.5 border-t border-[#E5E7EB] bg-[#F7F8FA]">
+      <div className="p-2.5 border-t border-[#262E3D] bg-[#0D1117]/70">
         <button
           disabled={disabled || photos.length <= 1}
           onClick={syncActiveToAlbum}
-          className="w-full py-2 rounded-xl bg-white hover:bg-[#EFF6FF] border border-[#D1D5DB] hover:border-[#2563EB] text-xs font-semibold text-[#111827] hover:text-[#2563EB] flex items-center justify-center gap-1.5 transition-colors disabled:opacity-40"
+          className="w-full py-2 rounded-xl bg-[#1E2530] hover:bg-[#1E3A5F] border border-[#262E3D] hover:border-[#3B82F6]/50 text-xs font-semibold text-[#E5E7EB] hover:text-[#93C5FD] flex items-center justify-center gap-1.5 transition-colors disabled:opacity-35"
         >
           <Layers className="w-3.5 h-3.5" />
           Đồng bộ toàn bộ thông số cho Album ({photos.length})

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 
 export interface ColorGradientSliderProps {
   label: string;
@@ -34,11 +34,10 @@ function formatNumeric(val: number, min: number, step: number): string {
 }
 
 /**
- * Reusable Lightroom-style Color Gradient Slider for mgPhoto.
+ * Reusable Lightroom-style Dark Studio Color Gradient Slider for mgPhoto.
  * - Always displays the full CSS linear-gradient track even when value === 0.
- * - Crisp high-contrast bright thumb for instant legibility on gradient tracks.
- * - Synchronized inline numeric input on the right (mouse drag, keyboard typing, arrow keys).
- * - Double-click label to reset to default.
+ * - High-contrast bright thumb clearly legible against dark surfaces & gradients.
+ * - Synchronized inline numeric input (mouse drag, direct typing, arrow keys, dbl-click reset).
  */
 export const ColorGradientSlider: React.FC<ColorGradientSliderProps> = ({
   label,
@@ -55,6 +54,7 @@ export const ColorGradientSlider: React.FC<ColorGradientSliderProps> = ({
   onChange,
   onReset,
 }) => {
+  const uid = useId();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
 
@@ -68,6 +68,7 @@ export const ColorGradientSlider: React.FC<ColorGradientSliderProps> = ({
   const pct = Math.max(0, Math.min(100, ((value - min) / span) * 100));
   const hasZeroCenter = (showCenterTick ?? (min < 0 && max > 0)) && min < 0 && max > 0;
   const zeroPct = hasZeroCenter ? ((0 - min) / span) * 100 : 50;
+  const isModified = Math.abs(value - defaultValue) > 1e-4;
 
   const commitDraft = () => {
     setEditing(false);
@@ -110,28 +111,33 @@ export const ColorGradientSlider: React.FC<ColorGradientSliderProps> = ({
   };
 
   const trackBackground =
-    gradient || 'linear-gradient(90deg, #9CA3AF 0%, #D1D5DB 50%, #9CA3AF 100%)';
+    gradient || 'linear-gradient(90deg, #374151 0%, #6B7280 50%, #9CA3AF 100%)';
 
   return (
     <div className={`space-y-1 ${disabled ? 'opacity-45 pointer-events-none' : ''}`}>
       {/* Top Row: Label + Editable Numeric Input */}
       <div className="flex items-center justify-between gap-2 text-[11px]">
-        <span
+        <label
+          htmlFor={`${uid}-range`}
           onDoubleClick={handleReset}
-          className="text-[#374151] font-medium cursor-pointer select-none flex items-center gap-1.5 truncate hover:text-[#111827] transition-colors"
+          className={`font-medium cursor-pointer select-none flex items-center gap-1.5 truncate transition-colors ${
+            isModified ? 'text-[#F3F4F6]' : 'text-[#9CA3AF] hover:text-[#E5E7EB]'
+          }`}
           title="Nhấp đúp để đặt về mặc định"
         >
           {dotColor && (
             <span
-              className="w-2.5 h-2.5 rounded-full inline-block shrink-0 border border-black/15 shadow-sm"
+              className="w-2.5 h-2.5 rounded-full inline-block shrink-0 ring-1 ring-black/15 shadow-sm"
               style={{ backgroundColor: dotColor }}
             />
           )}
           <span className="truncate">{label}</span>
-        </span>
+        </label>
 
         <div className="flex items-center shrink-0">
           <input
+            id={`${uid}-num`}
+            name={`${uid}-num`}
             type="text"
             inputMode="decimal"
             aria-label={`${label} value`}
@@ -145,7 +151,9 @@ export const ColorGradientSlider: React.FC<ColorGradientSliderProps> = ({
             onBlur={commitDraft}
             onKeyDown={handleInputKeyDown}
             disabled={disabled}
-            className="w-[46px] px-1 py-0.5 text-right text-[10.5px] font-semibold tabular-nums text-[#111827] bg-transparent hover:bg-[#F3F4F6] focus:bg-white focus:ring-1 focus:ring-[#2563EB] rounded border border-transparent focus:border-[#2563EB] outline-none transition-colors"
+            className={`w-[48px] px-1 py-0.5 text-right text-[10.5px] font-semibold tabular-nums bg-transparent hover:bg-[#262F3D] focus:bg-[#0D1117] focus:ring-1 focus:ring-[#3B82F6] rounded border border-transparent focus:border-[#3B82F6] outline-none transition-colors ${
+              isModified ? 'text-[#F3F4F6]' : 'text-[#9CA3AF]'
+            }`}
           />
           {suffix && (
             <span className="text-[10px] text-[#6B7280] font-medium pl-0.5 select-none">
@@ -159,19 +167,21 @@ export const ColorGradientSlider: React.FC<ColorGradientSliderProps> = ({
       <div className="relative h-4 flex items-center">
         {/* Crisp Visual Gradient Bar (always visible, even at 0) */}
         <div
-          className="w-full h-[6px] rounded-full shadow-inner ring-1 ring-black/15 pointer-events-none relative overflow-hidden"
+          className="w-full h-[5px] rounded-full shadow-inner ring-1 ring-white/15 pointer-events-none relative overflow-hidden"
           style={{ background: trackBackground }}
         >
           {hasZeroCenter && (
             <span
-              className="absolute top-0 bottom-0 w-[1.5px] bg-white/85 shadow-[0_0_2px_rgba(0,0,0,0.65)]"
+              className="absolute top-0 bottom-0 w-[1.5px] bg-white/90 shadow-[0_0_2px_rgba(0,0,0,0.9)]"
               style={{ left: `calc(${zeroPct}% - 0.75px)` }}
             />
           )}
         </div>
 
-        {/* Native range input overlaid for smooth mouse drag + keyboard arrows + screen readers */}
+        {/* Native range input overlaid for smooth mouse drag + keyboard arrows */}
         <input
+          id={`${uid}-range`}
+          name={`${uid}-range`}
           type="range"
           aria-label={label}
           min={min}
@@ -184,9 +194,9 @@ export const ColorGradientSlider: React.FC<ColorGradientSliderProps> = ({
           className="color-gradient-range absolute inset-0 w-full h-full m-0 opacity-0 cursor-pointer z-10"
         />
 
-        {/* High-Contrast Visual Thumb (synchronized with value %) */}
+        {/* High-Contrast Bright Visual Thumb */}
         <div
-          className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-[13px] h-[13px] rounded-full bg-[#F8FAFC] border-[2px] border-[#111827]/85 shadow-[0_1px_3px_rgba(0,0,0,0.45),0_0_0_1px_rgba(255,255,255,0.6)] transition-transform duration-75"
+          className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-[13px] h-[13px] rounded-full bg-[#F8FAFC] border-[2px] border-[#0B0F19] shadow-[0_1px_4px_rgba(0,0,0,0.75),0_0_0_1px_rgba(255,255,255,0.4)] transition-transform duration-75"
           style={{ left: `${pct}%` }}
         />
       </div>

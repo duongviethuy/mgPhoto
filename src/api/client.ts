@@ -1,19 +1,26 @@
 import {
   AutoDevelopMode,
+  AutoDevelopQualityMode,
   AutoDevelopReport,
   CustomAutoDevelopPrefs,
+  DeepAIPresetId,
   ScoringWeights,
 } from '../ai/types';
 import {
   AICatalogResponse,
+  AISelectionResult,
   AlbumSummary,
   ComboPreset,
   FaceBox,
   GPUInfo,
+  HardwareBenchmarkResult,
+  HardwareProfileMode,
+  HardwareSnapshot,
   PhotoAnalysisResult,
   PhotoEditState,
   PhotoItem,
   PresetSummary,
+  SystemCapabilitiesResponse,
   WatermarkSettings,
 } from '../types';
 
@@ -40,7 +47,14 @@ export const api = {
       preset_folder: string;
       last_album_folder: string;
       recent_albums?: AlbumSummary[];
+      schema_version?: number;
+      export_format?: 'jpeg' | 'png' | 'tiff';
+      export_quality?: number;
+      export_quality_mode?: 'balanced' | 'maximum';
+      preserve_metadata?: boolean;
     }>('/api/config'),
+  saveConfig: (config: Partial<{ schema_version: number; preset_folder: string; last_album_folder: string; export_format: 'jpeg' | 'png' | 'tiff'; export_quality: number; export_quality_mode: 'balanced' | 'maximum'; preserve_metadata: boolean }>) =>
+    request<any>('/api/config', { method: 'POST', body: JSON.stringify(config) }),
 
   scanAlbum: (folder_path: string) =>
     request<{
@@ -183,6 +197,14 @@ export const api = {
     reference_path?: string | null;
     fast_batch?: boolean;
     base_xmp_params?: PhotoEditState['xmp'];
+    quality_mode?: AutoDevelopQualityMode;
+    deep_preset?: DeepAIPresetId;
+    max_candidates?: number;
+    refinement_rounds?: number;
+    max_inference_time?: number;
+    early_stopping?: boolean;
+    neural_scoring?: boolean;
+    preserve_original_if_worse?: boolean;
   }) =>
     request<AutoDevelopReport>('/api/ai/auto-develop', {
       method: 'POST',
@@ -195,12 +217,22 @@ export const api = {
     custom_prefs?: CustomAutoDevelopPrefs;
     reference_path?: string | null;
     base_xmp_by_path?: Record<string, PhotoEditState['xmp']>;
+    quality_mode?: AutoDevelopQualityMode;
+    deep_preset?: DeepAIPresetId;
+    max_candidates?: number;
+    refinement_rounds?: number;
+    max_inference_time?: number;
+    early_stopping?: boolean;
+    neural_scoring?: boolean;
+    preserve_original_if_worse?: boolean;
+    max_concurrent_deep?: number;
   }) =>
     request<{
       job_id?: string;
       count: number;
       failed_count?: number;
       mode: AutoDevelopMode;
+      quality_mode?: AutoDevelopQualityMode;
       matched_to_reference: boolean;
       results: AutoDevelopReport[];
     }>('/api/ai/auto-develop-batch', {
@@ -214,8 +246,17 @@ export const api = {
     custom_prefs?: CustomAutoDevelopPrefs;
     reference_path?: string | null;
     base_xmp_by_path?: Record<string, PhotoEditState['xmp']>;
+    quality_mode?: AutoDevelopQualityMode;
+    deep_preset?: DeepAIPresetId;
+    max_candidates?: number;
+    refinement_rounds?: number;
+    max_inference_time?: number;
+    early_stopping?: boolean;
+    neural_scoring?: boolean;
+    preserve_original_if_worse?: boolean;
+    max_concurrent_deep?: number;
   }) =>
-    request<{ started: boolean; job_id: string; total: number }>(
+    request<{ started: boolean; job_id: string; total: number; quality_mode?: string }>(
       '/api/ai/auto-develop-batch/start',
       {
         method: 'POST',
@@ -279,6 +320,18 @@ export const api = {
     ),
 
   getSystemStatus: () => request<any>('/api/system/status'),
+  getSystemCapabilities: () => request<SystemCapabilitiesResponse>('/api/system/capabilities'),
+  scanSystemHardware: () => request<HardwareSnapshot>('/api/system/hardware/scan', { method: 'POST' }),
+  reevaluateAI: (profile: HardwareProfileMode) =>
+    request<AISelectionResult>('/api/system/ai/re-evaluate', { method: 'POST', body: JSON.stringify({ profile }) }),
+  restoreAutomaticAI: () =>
+    request<AISelectionResult>('/api/system/ai/restore-auto', { method: 'POST' }),
+  runHardwareBenchmark: (mode: 'quick' | 'comprehensive' = 'quick', model_id?: string) =>
+    request<HardwareBenchmarkResult>('/api/system/benchmark', {
+      method: 'POST',
+      body: JSON.stringify({ mode, model_id: model_id ?? null }),
+    }),
+  clearCaches: () => request<any>('/api/system/caches/clear', { method: 'POST' }),
   getAIModelsHealth: () => request<any>('/api/ai/models/health'),
 };
 

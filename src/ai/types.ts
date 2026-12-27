@@ -8,6 +8,64 @@ export type AutoDevelopMode =
   | 'cinematic'
   | 'custom';
 
+export type AutoDevelopQualityMode = 'quick' | 'balanced' | 'deep';
+
+export type DeepAIPresetId =
+  | 'general_best'
+  | 'portrait_quality'
+  | 'landscape_quality'
+  | 'low_light_recovery';
+
+export interface DeepAISettings {
+  qualityMode: AutoDevelopQualityMode;
+  deepPreset: DeepAIPresetId;
+  maxCandidates: number; // 1..16
+  refinementRounds: number; // 0..4
+  maxInferenceTime: number; // seconds
+  earlyStopping: boolean;
+  neuralScoring: boolean;
+  preserveOriginalIfWorse: boolean;
+  maxConcurrentDeep: number; // 1..4
+}
+
+export const DEFAULT_DEEP_AI_SETTINGS: DeepAISettings = {
+  qualityMode: 'balanced',
+  deepPreset: 'general_best',
+  maxCandidates: 10,
+  refinementRounds: 2,
+  maxInferenceTime: 25,
+  earlyStopping: true,
+  neuralScoring: true,
+  preserveOriginalIfWorse: true,
+  maxConcurrentDeep: 1,
+};
+
+export const DEEP_AI_PRESET_META: Record<
+  DeepAIPresetId,
+  { label: string; description: string }
+> = {
+  general_best: {
+    label: 'General Best Quality',
+    description:
+      'Cân bằng trọng số giữa kỹ thuật (MUSIQ), thẩm mỹ (CLIP-IQA+), màu tự nhiên, phơi sáng và bảo toàn chi tiết.',
+  },
+  portrait_quality: {
+    label: 'Portrait Quality',
+    description:
+      'Tăng trọng số cho độ chính xác tông da CIELAB và giữ sáng khuôn mặt, giảm nguy cơ gắt nét da.',
+  },
+  landscape_quality: {
+    label: 'Landscape Quality',
+    description:
+      'Ưu tiên dải động, tương phản micro-contrast, tách màu trời/cây và độ nét chi tiết phong cảnh.',
+  },
+  low_light_recovery: {
+    label: 'Low-Light Recovery',
+    description:
+      'Ưu tiên kéo sáng vùng tối có kiểm soát và phạt nặng khuếch đại nhiễu ISO cao.',
+  },
+};
+
 export type PhotoGenre =
   | 'portrait'
   | 'backlit_portrait'
@@ -143,7 +201,7 @@ export interface QualityBreakdown {
   exposureBalance: number;
   detailPreservation: number;
   total: number;
-  evaluatorBackend: 'onnx-webgpu' | 'onnx-wasm' | 'perceptual-cv';
+  evaluatorBackend: 'onnx-cpu' | 'onnx-webgpu' | 'onnx-wasm' | 'perceptual-cv';
   musiqScore: number | null;
   qAlignScore: number | null;
 }
@@ -170,15 +228,24 @@ export interface OptimizationCandidate {
 export interface AutoDevelopReport {
   image_path?: string;
   mode: AutoDevelopMode;
+  qualityMode?: AutoDevelopQualityMode;
+  deepPreset?: DeepAIPresetId;
   analysis: SceneAnalysis;
   originalScore: QualityBreakdown;
   optimizedScore: QualityBreakdown;
+  afterMetrics?: SceneMetrics;
   improvement: number;
   confidence: number;
   appliedParams: AutoDevelopParams;
   winningCandidateLabel?: string;
   preservedOriginal: boolean;
   candidatesTested: number;
+  refinementRounds?: number;
+  inferenceCount?: number;
+  stopReason?: string;
+  modelsUsed?: string[];
+  providersUsed?: Record<string, string>;
+  stageTimingsMs?: Record<string, number>;
   elapsedMs: number;
   modelAvailability: ModelAvailability;
   recommendedEnhancements: {

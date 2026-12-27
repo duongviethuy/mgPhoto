@@ -1,0 +1,373 @@
+{
+  "hardware": {
+    "cpu_count": 12,
+    "memory": {
+      "total_mb": 16294.1,
+      "available_mb": 2808.5,
+      "used_percent": 82.0,
+      "process_rss_mb": 441.4
+    },
+    "gpu": {
+      "onnxruntime_installed": true,
+      "cuda_available": false,
+      "dml_available": false,
+      "providers": [
+        "DmlExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "device_label": "CPU (Fallback \u2014 DirectML kh\u00f4ng kh\u1ea3 d\u1ee5ng cho session hi\u1ec7n t\u1ea1i)",
+      "loaded_sessions": {
+        "musiq_model.onnx:cpu": "CPUExecutionProvider",
+        "clipiqa_model.onnx:cpu": "CPUExecutionProvider",
+        "zero_dce.onnx:cpu": "CPUExecutionProvider"
+      },
+      "cpu_fallback_count": 0
+    },
+    "model_health": {
+      "gpu": {
+        "onnxruntime_installed": true,
+        "cuda_available": false,
+        "dml_available": false,
+        "providers": [
+          "DmlExecutionProvider",
+          "CPUExecutionProvider"
+        ],
+        "device_label": "CPU (Fallback \u2014 DirectML kh\u00f4ng kh\u1ea3 d\u1ee5ng cho session hi\u1ec7n t\u1ea1i)",
+        "loaded_sessions": {
+          "musiq_model.onnx:cpu": "CPUExecutionProvider",
+          "clipiqa_model.onnx:cpu": "CPUExecutionProvider",
+          "zero_dce.onnx:cpu": "CPUExecutionProvider"
+        },
+        "cpu_fallback_count": 0
+      },
+      "loaded_count": 3,
+      "fallback_count": 0,
+      "sessions": {
+        "musiq_model.onnx:cpu": {
+          "active_provider": "CPUExecutionProvider",
+          "policy_provider": "cpu",
+          "providers": [
+            "CPUExecutionProvider"
+          ],
+          "is_gpu": false,
+          "init_ms": 904.69,
+          "warmup_ms": 72.82,
+          "runs": 0,
+          "avg_ms": 0.0,
+          "last_used_ago_sec": 1.6,
+          "warmed_up": true
+        },
+        "clipiqa_model.onnx:cpu": {
+          "active_provider": "CPUExecutionProvider",
+          "policy_provider": "cpu",
+          "providers": [
+            "CPUExecutionProvider"
+          ],
+          "is_gpu": false,
+          "init_ms": 1370.44,
+          "warmup_ms": 157.12,
+          "runs": 0,
+          "avg_ms": 0.0,
+          "last_used_ago_sec": 0.1,
+          "warmed_up": true
+        },
+        "zero_dce.onnx:cpu": {
+          "active_provider": "CPUExecutionProvider",
+          "policy_provider": "cpu",
+          "providers": [
+            "CPUExecutionProvider"
+          ],
+          "is_gpu": false,
+          "init_ms": 30.79,
+          "warmup_ms": 0.0,
+          "runs": 0,
+          "avg_ms": 0.0,
+          "last_used_ago_sec": 0.1,
+          "warmed_up": false
+        }
+      }
+    }
+  },
+  "benchmarks": {
+    "real_jpeg_uploads": {
+      "dataset_label": "real_jpeg_uploads",
+      "dataset_type": "real_jpeg",
+      "image_count": 3,
+      "modes": {
+        "quick": {
+          "wall_clock_sec": 16.548,
+          "mean_ms": 14968.2,
+          "median_ms": 14729.3,
+          "p95_ms": 15518.2,
+          "avg_candidates": 2,
+          "avg_refinement_rounds": 0,
+          "avg_inferences": 0,
+          "avg_original_score": 81.9,
+          "avg_optimized_score": 87.2,
+          "avg_improvement": 5.3,
+          "avg_musiq": null,
+          "avg_clipiqa": null,
+          "exposure_std_consistency": 0.108,
+          "providers_used": {
+            "face_detector": "DmlExecutionProvider",
+            "bisenet": "DmlExecutionProvider"
+          },
+          "stage_timings_sample_ms": {
+            "understanding_ms": 14103.8,
+            "candidate_generation_ms": 1.8,
+            "perceptual_evaluation_ms": 550.2,
+            "refinement_ms": 0.0,
+            "validation_ms": 0.1
+          },
+          "peak_process_rss_mb": 869.6,
+          "cache_hit_rate_pct": 0.0,
+          "failed_count": 0
+        },
+        "balanced": {
+          "wall_clock_sec": 13.799,
+          "mean_ms": 6653.8,
+          "median_ms": 8037.9,
+          "p95_ms": 8129.8,
+          "avg_candidates": 8,
+          "avg_refinement_rounds": 1,
+          "avg_inferences": 6,
+          "avg_original_score": 75.37,
+          "avg_optimized_score": 86.83,
+          "avg_improvement": 11.47,
+          "avg_musiq": null,
+          "avg_clipiqa": null,
+          "exposure_std_consistency": 0.094,
+          "providers_used": {
+            "face_detector": "DmlExecutionProvider",
+            "bisenet": "DmlExecutionProvider",
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "stage_timings_sample_ms": {
+            "understanding_ms": 2158.5,
+            "candidate_generation_ms": 7.8,
+            "perceptual_evaluation_ms": 2498.3,
+            "refinement_ms": 3369.3,
+            "validation_ms": 0.1
+          },
+          "peak_process_rss_mb": 883.1,
+          "cache_hit_rate_pct": 0.0,
+          "failed_count": 0
+        },
+        "deep": {
+          "wall_clock_sec": 17.012,
+          "mean_ms": 5638.3,
+          "median_ms": 5831.5,
+          "p95_ms": 6979.0,
+          "avg_candidates": 12,
+          "avg_refinement_rounds": 1,
+          "avg_inferences": 9,
+          "avg_original_score": 75.47,
+          "avg_optimized_score": 85.9,
+          "avg_improvement": 10.43,
+          "avg_musiq": null,
+          "avg_clipiqa": null,
+          "exposure_std_consistency": 0.108,
+          "providers_used": {
+            "face_detector": "DmlExecutionProvider",
+            "bisenet": "DmlExecutionProvider",
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "stage_timings_sample_ms": {
+            "understanding_ms": 1265.7,
+            "candidate_generation_ms": 4.9,
+            "perceptual_evaluation_ms": 3300.7,
+            "refinement_ms": 1259.4,
+            "validation_ms": 0.1
+          },
+          "peak_process_rss_mb": 891.6,
+          "cache_hit_rate_pct": 0.0,
+          "failed_count": 0
+        }
+      }
+    },
+    "synthetic_jpeg_single": {
+      "dataset_label": "synthetic_jpeg_N1",
+      "dataset_type": "synthetic_jpeg",
+      "image_count": 1,
+      "modes": {
+        "quick": {
+          "wall_clock_sec": 0.655,
+          "mean_ms": 590.9,
+          "median_ms": 590.9,
+          "p95_ms": 590.9,
+          "avg_candidates": 2,
+          "avg_refinement_rounds": 0,
+          "avg_inferences": 0,
+          "avg_original_score": 45.1,
+          "avg_optimized_score": 53.5,
+          "avg_improvement": 8.4,
+          "avg_musiq": null,
+          "avg_clipiqa": null,
+          "exposure_std_consistency": 0.0,
+          "providers_used": {},
+          "stage_timings_sample_ms": {
+            "understanding_ms": 325.8,
+            "candidate_generation_ms": 12.6,
+            "perceptual_evaluation_ms": 251.9,
+            "refinement_ms": 0.0,
+            "validation_ms": 0.1
+          },
+          "peak_process_rss_mb": 876.6,
+          "cache_hit_rate_pct": 0.0,
+          "failed_count": 0
+        },
+        "balanced": {
+          "wall_clock_sec": 4.154,
+          "mean_ms": 4123.2,
+          "median_ms": 4123.2,
+          "p95_ms": 4123.2,
+          "avg_candidates": 8,
+          "avg_refinement_rounds": 1,
+          "avg_inferences": 6,
+          "avg_original_score": 42.6,
+          "avg_optimized_score": 52.3,
+          "avg_improvement": 9.7,
+          "avg_musiq": null,
+          "avg_clipiqa": null,
+          "exposure_std_consistency": 0.0,
+          "providers_used": {
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "stage_timings_sample_ms": {
+            "understanding_ms": 576.4,
+            "candidate_generation_ms": 24.0,
+            "perceptual_evaluation_ms": 2007.1,
+            "refinement_ms": 1514.7,
+            "validation_ms": 0.1
+          },
+          "peak_process_rss_mb": 877.1,
+          "cache_hit_rate_pct": 0.0,
+          "failed_count": 0
+        },
+        "deep": {
+          "wall_clock_sec": 4.083,
+          "mean_ms": 4029.6,
+          "median_ms": 4029.6,
+          "p95_ms": 4029.6,
+          "avg_candidates": 12,
+          "avg_refinement_rounds": 1,
+          "avg_inferences": 9,
+          "avg_original_score": 42.6,
+          "avg_optimized_score": 51.4,
+          "avg_improvement": 8.8,
+          "avg_musiq": null,
+          "avg_clipiqa": null,
+          "exposure_std_consistency": 0.0,
+          "providers_used": {
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "stage_timings_sample_ms": {
+            "understanding_ms": 560.0,
+            "candidate_generation_ms": 11.2,
+            "perceptual_evaluation_ms": 2371.2,
+            "refinement_ms": 1086.7,
+            "validation_ms": 0.1
+          },
+          "peak_process_rss_mb": 881.3,
+          "cache_hit_rate_pct": 0.0,
+          "failed_count": 0
+        }
+      }
+    },
+    "synthetic_jpeg_batch10": {
+      "dataset_label": "synthetic_jpeg_N10",
+      "dataset_type": "synthetic_jpeg",
+      "image_count": 10,
+      "modes": {
+        "quick": {
+          "wall_clock_sec": 2.23,
+          "mean_ms": 427.0,
+          "median_ms": 385.0,
+          "p95_ms": 696.5,
+          "avg_candidates": 2,
+          "avg_refinement_rounds": 0,
+          "avg_inferences": 0,
+          "avg_original_score": 46.74,
+          "avg_optimized_score": 55.6,
+          "avg_improvement": 8.86,
+          "avg_musiq": null,
+          "avg_clipiqa": null,
+          "exposure_std_consistency": 0.224,
+          "providers_used": {},
+          "stage_timings_sample_ms": {
+            "understanding_ms": 288.6,
+            "candidate_generation_ms": 4.9,
+            "perceptual_evaluation_ms": 257.0,
+            "refinement_ms": 0.0,
+            "validation_ms": 0.0
+          },
+          "peak_process_rss_mb": 895.7,
+          "cache_hit_rate_pct": 0.0,
+          "failed_count": 0
+        },
+        "balanced": {
+          "wall_clock_sec": 14.529,
+          "mean_ms": 2874.0,
+          "median_ms": 2852.3,
+          "p95_ms": 3311.9,
+          "avg_candidates": 8,
+          "avg_refinement_rounds": 1,
+          "avg_inferences": 6,
+          "avg_original_score": 44.83,
+          "avg_optimized_score": 55.16,
+          "avg_improvement": 10.33,
+          "avg_musiq": 25.4,
+          "avg_clipiqa": 35.15,
+          "exposure_std_consistency": 0.14,
+          "providers_used": {
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "stage_timings_sample_ms": {
+            "understanding_ms": 352.4,
+            "candidate_generation_ms": 16.5,
+            "perceptual_evaluation_ms": 1408.7,
+            "refinement_ms": 1115.8,
+            "validation_ms": 0.1
+          },
+          "peak_process_rss_mb": 921.2,
+          "cache_hit_rate_pct": 0.0,
+          "failed_count": 0
+        },
+        "deep": {
+          "wall_clock_sec": 30.339,
+          "mean_ms": 3028.8,
+          "median_ms": 2991.6,
+          "p95_ms": 3787.9,
+          "avg_candidates": 12.4,
+          "avg_refinement_rounds": 1.2,
+          "avg_inferences": 9.4,
+          "avg_original_score": 44.57,
+          "avg_optimized_score": 54.36,
+          "avg_improvement": 9.79,
+          "avg_musiq": 25.6,
+          "avg_clipiqa": 35.45,
+          "exposure_std_consistency": 0.142,
+          "providers_used": {
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "stage_timings_sample_ms": {
+            "understanding_ms": 503.9,
+            "candidate_generation_ms": 13.1,
+            "perceptual_evaluation_ms": 1779.0,
+            "refinement_ms": 783.7,
+            "validation_ms": 0.1
+          },
+          "peak_process_rss_mb": 930.7,
+          "cache_hit_rate_pct": 0.0,
+          "failed_count": 0
+        }
+      }
+    }
+  }
+}

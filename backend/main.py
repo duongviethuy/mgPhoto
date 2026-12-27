@@ -19,9 +19,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from ai.auto_develop_engine import neural_auto_develop
+from ai.auto_develop_engine import DEEP_AI_PRESETS, neural_auto_develop
 from ai.face_analyzer import face_analyzer
 from ai.model_manager import STORAGE_DIR, model_manager
+from ai.model_selector import PROFILES, apply_recommendations, recommend_configuration
 from ai.photo_analyzer import analyze_batch_album, analyze_single_photo
 from ai.portrait_beauty import PortraitBeautySettings, apply_portrait_beauty
 from ai.restore_denoise import (
@@ -67,6 +68,8 @@ from core.image_io import (
     scan_album_folder,
 )
 from core.memory_manager import estimate_file_memory_bytes, memory_tracker
+from core.hardware_benchmark import get_last_benchmark, run_manual_benchmark
+from core.hardware_profiler import get_cached_hardware_snapshot, scan_hardware
 from core.scheduler import scheduler
 from core.xmp_parser import XMPPreset, parse_xmp_file, preset_from_override, scan_preset_folder
 
@@ -77,6 +80,14 @@ CONFIG_FILE = STORAGE_DIR / "config.json"
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    # Lightweight local scan only; no models are downloaded or initialized here.
+    try:
+        snapshot = await asyncio.to_thread(scan_hardware)
+        saved = _load_json(CONFIG_FILE, {})
+        profile = saved.get("ai_profile", "AUTO") if isinstance(saved, dict) else "AUTO"
+        apply_recommendations(snapshot, profile, only_invalid=True)
+    except Exception:
+        pass
     yield
     batch_job_manager.cancel_all_active()
     scheduler.shutdown(wait=False)
@@ -124,7 +135,10 @@ def _load_json(path: Path, default: Any) -> Any:
 
 
 def _save_json(path: Path, data: Any) -> None:
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(path)
 
 
 def _get_preset(preset_id: Optional[str]) -> Optional[XMPPreset]:
@@ -256,8 +270,14 @@ class BatchExportRequest(BaseModel):
 
 
 class ConfigPayload(BaseModel):
+    schema_version: int = Field(default=1, ge=1, le=1)
     preset_folder: Optional[str] = None
     last_album_folder: Optional[str] = None
+    export_format: Optional[str] = Field(default=None, pattern="^(jpeg|png|tiff)$")
+    export_quality: Optional[int] = Field(default=None, ge=1, le=100)
+    export_quality_mode: Optional[str] = Field(default=None, pattern="^(balanced|maximum)$")
+    preserve_metadata: Optional[bool] = None
+    ai_profile: Optional[str] = Field(default=None, pattern="^(AUTO|QUALITY|BALANCED|PERFORMANCE)$")
 
 
 class SelectModelPayload(BaseModel):
@@ -283,6 +303,14 @@ class AutoDevelopRequest(BaseModel):
     reference_path: Optional[str] = None
     fast_batch: bool = False
     base_xmp_params: Optional[Dict[str, Any]] = None
+    quality_mode: Optional[str] = None  # "quick" | "balanced" | "deep"; None follows system profile
+    deep_preset: str = "general_best"
+    max_candidates: Optional[int] = Field(default=None, ge=1, le=16)
+    refinement_rounds: Optional[int] = Field(default=None, ge=0, le=4)
+    max_inference_time: Optional[float] = Field(default=None, ge=1.0, le=120.0)
+    early_stopping: bool = True
+    neural_scoring: Optional[bool] = None
+    preserve_original_if_worse: bool = True
 
 
 class AutoDevelopBatchRequest(BaseModel):
@@ -291,6 +319,15 @@ class AutoDevelopBatchRequest(BaseModel):
     custom_prefs: Optional[Dict[str, float]] = None
     reference_path: Optional[str] = None
     base_xmp_by_path: Optional[Dict[str, Dict[str, Any]]] = None
+    quality_mode: Optional[str] = None  # None follows system profile
+    deep_preset: str = "general_best"
+    max_candidates: Optional[int] = Field(default=None, ge=1, le=16)
+    refinement_rounds: Optional[int] = Field(default=None, ge=0, le=4)
+    max_inference_time: Optional[float] = Field(default=None, ge=1.0, le=120.0)
+    early_stopping: bool = True
+    neural_scoring: Optional[bool] = None
+    preserve_original_if_worse: bool = True
+    max_concurrent_deep: int = Field(default=1, ge=1, le=4)
 
 
 # ---------- Photoshop/Evoto-Style Cached Processing Pipeline ----------
@@ -547,6 +584,67 @@ async def api_system_status():
     }
 
 
+@app.get("/api/system/capabilities")
+async def api_system_capabilities():
+    """Return current hardware facts, recommendations, adaptive plan, and actual loaded providers."""
+    snapshot = await asyncio.to_thread(get_cached_hardware_snapshot)
+    cfg = await get_config()
+    selection = recommend_configuration(snapshot, cfg.get("ai_profile", "AUTO"))
+    runtime = model_manager.get_runtime_health()
+    return {
+        "hardware": snapshot,
+        "selection": selection,
+        "runtime": runtime,
+        "last_benchmark": get_last_benchmark(),
+        "reevaluation_recommended": bool(runtime.get("reevaluation_recommended", False)),
+    }
+
+
+@app.post("/api/system/hardware/scan")
+async def api_hardware_scan():
+    return await asyncio.to_thread(scan_hardware)
+
+
+class AIProfilePayload(BaseModel):
+    profile: str = Field(pattern="^(AUTO|QUALITY|BALANCED|PERFORMANCE)$")
+
+
+@app.post("/api/system/ai/re-evaluate")
+async def api_ai_reevaluate(req: AIProfilePayload):
+    cfg = await get_config()
+    cfg["ai_profile"] = req.profile
+    cfg["schema_version"] = 1
+    _save_json(CONFIG_FILE, cfg)
+    snapshot = await asyncio.to_thread(scan_hardware)
+    model_manager.clear_reevaluation_flag()
+    return apply_recommendations(snapshot, req.profile, only_invalid=False)
+
+
+@app.post("/api/system/ai/restore-auto")
+async def api_ai_restore_auto():
+    """Restore automatic hardware-driven AI profile and model configuration."""
+    cfg = await get_config()
+    cfg["ai_profile"] = "AUTO"
+    cfg["schema_version"] = 1
+    _save_json(CONFIG_FILE, cfg)
+    snapshot = await asyncio.to_thread(scan_hardware)
+    model_manager.clear_reevaluation_flag()
+    return apply_recommendations(snapshot, "AUTO", only_invalid=False)
+
+
+class BenchmarkPayload(BaseModel):
+    mode: str = Field(default="quick", pattern="^(quick|comprehensive)$")
+    model_id: Optional[str] = None
+
+
+@app.post("/api/system/benchmark")
+async def api_hardware_benchmark(req: Optional[BenchmarkPayload] = None):
+    """Run explicit model smoke benchmark (quick or comprehensive) off the event loop."""
+    mode = req.mode if req is not None else "quick"
+    model_id = req.model_id if req is not None else None
+    return await asyncio.to_thread(run_manual_benchmark, model_id, mode)
+
+
 @app.post("/api/system/shutdown")
 async def api_system_shutdown():
     """Graceful shutdown hook called by Electron before terminating the backend process."""
@@ -564,16 +662,48 @@ async def api_clear_caches():
 
 @app.get("/api/config")
 async def get_config():
-    return _load_json(CONFIG_FILE, {"preset_folder": "", "last_album_folder": "", "recent_albums": []})
+    cfg = _load_json(CONFIG_FILE, {})
+    if not isinstance(cfg, dict):
+        cfg = {}
+    defaults = {
+        "schema_version": 1, "preset_folder": "", "last_album_folder": "", "recent_albums": [],
+        "export_format": "jpeg", "export_quality": 92, "export_quality_mode": "maximum", "preserve_metadata": True,
+        "ai_profile": "AUTO",
+    }
+    for key, default in defaults.items():
+        if key not in cfg:
+            cfg[key] = default
+    if cfg.get("export_format") not in {"jpeg", "png", "tiff"}:
+        cfg["export_format"] = defaults["export_format"]
+    if not isinstance(cfg.get("export_quality"), int) or isinstance(cfg.get("export_quality"), bool) or not 1 <= cfg["export_quality"] <= 100:
+        cfg["export_quality"] = defaults["export_quality"]
+    if cfg.get("export_quality_mode") not in {"balanced", "maximum"}:
+        cfg["export_quality_mode"] = defaults["export_quality_mode"]
+    if not isinstance(cfg.get("preserve_metadata"), bool):
+        cfg["preserve_metadata"] = defaults["preserve_metadata"]
+    if cfg.get("ai_profile") not in {"AUTO", *PROFILES}:
+        cfg["ai_profile"] = "AUTO"
+    return cfg
 
 
 @app.post("/api/config")
 async def update_config(req: ConfigPayload):
-    cfg = _load_json(CONFIG_FILE, {"preset_folder": "", "last_album_folder": "", "recent_albums": []})
+    cfg = await get_config()
+    cfg["schema_version"] = 1
     if req.preset_folder is not None:
         cfg["preset_folder"] = req.preset_folder
     if req.last_album_folder is not None:
         cfg["last_album_folder"] = req.last_album_folder
+    if req.export_format is not None:
+        cfg["export_format"] = req.export_format
+    if req.export_quality is not None:
+        cfg["export_quality"] = req.export_quality
+    if req.export_quality_mode is not None:
+        cfg["export_quality_mode"] = req.export_quality_mode
+    if req.preserve_metadata is not None:
+        cfg["preserve_metadata"] = req.preserve_metadata
+    if req.ai_profile is not None:
+        cfg["ai_profile"] = req.ai_profile
     _save_json(CONFIG_FILE, cfg)
     return cfg
 
@@ -820,46 +950,88 @@ async def api_analyze_batch(req: AnalyzeBatchRequest):
     return await asyncio.to_thread(analyze_batch_album, req.image_paths, req.reference_path)
 
 
+@app.get("/api/ai/deep-presets")
+async def api_deep_presets():
+    return {"presets": DEEP_AI_PRESETS}
+
+
 @app.post("/api/ai/auto-develop")
 async def api_auto_develop(req: AutoDevelopRequest):
+    if req.quality_mode is None:
+        cfg = await get_config()
+        snapshot = await asyncio.to_thread(get_cached_hardware_snapshot)
+        req.quality_mode = recommend_configuration(snapshot, cfg.get("ai_profile", "AUTO"))["auto_develop_quality_mode"]
     if not os.path.exists(req.image_path):
         raise HTTPException(status_code=404, detail="Không tìm thấy tệp ảnh.")
-    return await scheduler.run_cpu(
-        neural_auto_develop.auto_develop_photo,
-        req.image_path,
-        req.mode,
-        req.custom_prefs,
-        req.weights,
-        req.reference_path,
-        req.fast_batch,
-        base_xmp_params=req.base_xmp_params,
-    )
+    try:
+        return await scheduler.run_cpu(
+            neural_auto_develop.auto_develop_photo,
+            req.image_path,
+            req.mode,
+            req.custom_prefs,
+            req.weights,
+            req.reference_path,
+            req.fast_batch,
+            quality_mode=req.quality_mode,
+            deep_preset=req.deep_preset,
+            max_candidates=req.max_candidates,
+            refinement_rounds=req.refinement_rounds,
+            max_inference_time=req.max_inference_time,
+            early_stopping=req.early_stopping,
+            neural_scoring=req.neural_scoring,
+            preserve_original_if_worse=req.preserve_original_if_worse,
+            base_xmp_params=req.base_xmp_params,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.post("/api/ai/auto-develop-batch")
 async def api_auto_develop_batch(req: AutoDevelopBatchRequest):
+    if req.quality_mode is None:
+        cfg = await get_config()
+        snapshot = await asyncio.to_thread(get_cached_hardware_snapshot)
+        req.quality_mode = recommend_configuration(snapshot, cfg.get("ai_profile", "AUTO"))["auto_develop_quality_mode"]
     if not req.image_paths:
         raise HTTPException(status_code=400, detail="Không có ảnh nào trong Album.")
     job = batch_job_manager.create_job(
         "auto_develop",
         req.image_paths,
-        metadata={"mode": req.mode, "matched_to_reference": bool(req.reference_path)},
+        metadata={
+            "mode": req.mode,
+            "quality_mode": req.quality_mode,
+            "deep_preset": req.deep_preset,
+            "matched_to_reference": bool(req.reference_path),
+        },
     )
     _autodevelop_jobs_payloads[job.job_id] = req
-    summary = await neural_auto_develop.run_batch_job(
-        job,
-        req.image_paths,
-        mode=req.mode,
-        custom_prefs=req.custom_prefs,
-        reference_path=req.reference_path,
-        base_xmp_by_path=req.base_xmp_by_path,
-        on_event=broadcast_event,
-    )
+    try:
+        summary = await neural_auto_develop.run_batch_job(
+            job,
+            req.image_paths,
+            mode=req.mode,
+            custom_prefs=req.custom_prefs,
+            reference_path=req.reference_path,
+            base_xmp_by_path=req.base_xmp_by_path,
+            on_event=broadcast_event,
+            quality_mode=req.quality_mode,
+            deep_preset=req.deep_preset,
+            max_candidates=req.max_candidates,
+            refinement_rounds=req.refinement_rounds,
+            max_inference_time=req.max_inference_time,
+            early_stopping=req.early_stopping,
+            neural_scoring=req.neural_scoring,
+            preserve_original_if_worse=req.preserve_original_if_worse,
+            max_concurrent_deep=req.max_concurrent_deep,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     return {
         "job_id": job.job_id,
         "count": job.completed,
         "failed_count": job.failed,
         "mode": req.mode,
+        "quality_mode": req.quality_mode,
         "matched_to_reference": bool(req.reference_path),
         "results": summary.get("results", []),
         "diagnostics": summary.get("diagnostics", []),
@@ -868,8 +1040,16 @@ async def api_auto_develop_batch(req: AutoDevelopBatchRequest):
 
 @app.post("/api/ai/auto-develop-batch/start")
 async def api_start_auto_develop_batch(req: AutoDevelopBatchRequest):
+    if req.quality_mode is None:
+        cfg = await get_config()
+        snapshot = await asyncio.to_thread(get_cached_hardware_snapshot)
+        req.quality_mode = recommend_configuration(snapshot, cfg.get("ai_profile", "AUTO"))["auto_develop_quality_mode"]
     if not req.image_paths:
         raise HTTPException(status_code=400, detail="Không có ảnh nào trong Album.")
+    if req.quality_mode not in ("quick", "balanced", "deep"):
+        raise HTTPException(status_code=400, detail="quality_mode phải là quick, balanced hoặc deep.")
+    if req.deep_preset not in DEEP_AI_PRESETS:
+        raise HTTPException(status_code=400, detail=f"deep_preset không hợp lệ: {req.deep_preset}")
     active = batch_job_manager.get_active_job("auto_develop")
     if active is not None:
         raise HTTPException(status_code=409, detail="Đang có tiến trình AI Auto-Develop hàng loạt chạy.")
@@ -877,7 +1057,12 @@ async def api_start_auto_develop_batch(req: AutoDevelopBatchRequest):
     job = batch_job_manager.create_job(
         "auto_develop",
         req.image_paths,
-        metadata={"mode": req.mode, "matched_to_reference": bool(req.reference_path)},
+        metadata={
+            "mode": req.mode,
+            "quality_mode": req.quality_mode,
+            "deep_preset": req.deep_preset,
+            "matched_to_reference": bool(req.reference_path),
+        },
     )
     _autodevelop_jobs_payloads[job.job_id] = req
 
@@ -890,9 +1075,23 @@ async def api_start_auto_develop_batch(req: AutoDevelopBatchRequest):
             reference_path=req.reference_path,
             base_xmp_by_path=req.base_xmp_by_path,
             on_event=broadcast_event,
+            quality_mode=req.quality_mode,
+            deep_preset=req.deep_preset,
+            max_candidates=req.max_candidates,
+            refinement_rounds=req.refinement_rounds,
+            max_inference_time=req.max_inference_time,
+            early_stopping=req.early_stopping,
+            neural_scoring=req.neural_scoring,
+            preserve_original_if_worse=req.preserve_original_if_worse,
+            max_concurrent_deep=req.max_concurrent_deep,
         )
     )
-    return {"started": True, "job_id": job.job_id, "total": len(req.image_paths)}
+    return {
+        "started": True,
+        "job_id": job.job_id,
+        "total": len(req.image_paths),
+        "quality_mode": req.quality_mode,
+    }
 
 
 @app.get("/api/ai/auto-develop-batch/{job_id}")
@@ -921,13 +1120,7 @@ async def api_retry_auto_develop_job(job_id: str):
     if not failed_paths:
         raise HTTPException(status_code=400, detail="Không có ảnh lỗi nào để thử lại.")
 
-    retry_req = AutoDevelopBatchRequest(
-        image_paths=failed_paths,
-        mode=orig_req.mode,
-        custom_prefs=orig_req.custom_prefs,
-        reference_path=orig_req.reference_path,
-        base_xmp_by_path=orig_req.base_xmp_by_path,
-    )
+    retry_req = orig_req.model_copy(update={"image_paths": failed_paths})
     return await api_start_auto_develop_batch(retry_req)
 
 

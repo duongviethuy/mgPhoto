@@ -96,3 +96,16 @@ export async function deleteLUTFromDB(id: string): Promise<void> {
     // ignore
   }
 }
+
+/** Store renderer preferences without touching catalog edits or personal LUTs. */
+export async function loadPreferencesFromDB<T>(key: string): Promise<T | undefined> {
+  try {
+    return (await catalogDb.prefs.get(key))?.value as T | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function savePreferencesToDB<T>(key: string, value: T): Promise<void> {
+  await catalogDb.prefs.put({ key, value });
+}

@@ -7,31 +7,52 @@ import { AdjustPanel } from './components/AdjustPanel';
 import { ExportModal } from './components/ExportModal';
 import { Filmstrip } from './components/Filmstrip';
 import { ImageViewport } from './components/ImageViewport';
+import { MgPhotoLogo } from './components/MgPhotoLogo';
 import { PresetSidebar } from './components/PresetSidebar';
 import { SettingsModal } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
 import { useAppStore } from './store/useAppStore';
+import { loadPreferences, readSynchronousPreferences, subscribePreferences } from './store/preferences';
 
 export default function App() {
-  const {
-    backendReady,
-    toastMessage,
-    setBackendReady,
-    setAICatalog,
-    setCombos,
-    setPresets,
-    setAlbum,
-    addPhotos,
-    setRecentAlbums,
-    setCustomLUTs,
-    updateModelProgress,
-    setExportProgress,
-    setAutoDevelopProgress,
-    applyAutoDevelopReport,
-    showToast,
-  } = useAppStore();
+  const backendReady = useAppStore((s) => s.backendReady);
+  const toastMessage = useAppStore((s) => s.toastMessage);
+  const setBackendReady = useAppStore((s) => s.setBackendReady);
+  const setAICatalog = useAppStore((s) => s.setAICatalog);
+  const setCombos = useAppStore((s) => s.setCombos);
+  const setPresets = useAppStore((s) => s.setPresets);
+  const addPhotos = useAppStore((s) => s.addPhotos);
+  const setRecentAlbums = useAppStore((s) => s.setRecentAlbums);
+  const setAlbum = useAppStore((s) => s.setAlbum);
+  const setCustomLUTs = useAppStore((s) => s.setCustomLUTs);
+  const updateModelProgress = useAppStore((s) => s.updateModelProgress);
+  const setExportProgress = useAppStore((s) => s.setExportProgress);
+  const setAutoDevelopProgress = useAppStore((s) => s.setAutoDevelopProgress);
+  const applyAutoDevelopReport = useAppStore((s) => s.applyAutoDevelopReport);
+  const showToast = useAppStore((s) => s.showToast);
 
   const [dragOver, setDragOver] = useState(false);
+  const [splashVisible, setSplashVisible] = useState(true);
+  const [splashFading, setSplashFading] = useState(false);
+  const [reducedMotion, setReducedMotion] = useState(() => readSynchronousPreferences().reducedMotion);
+
+  useEffect(() => {
+    let live = true;
+    loadPreferences().then((prefs) => { if (live) useAppStore.getState().setShowFaceBoxes(prefs.showFaceBoxes); });
+    const unsubscribe = subscribePreferences((prefs) => { setReducedMotion(prefs.reducedMotion); useAppStore.getState().setShowFaceBoxes(prefs.showFaceBoxes); });
+    return () => { live = false; unsubscribe(); };
+  }, []);
+
+  // Keep branded startup splash visible briefly so logo & tagline always appear smoothly on launch
+  useEffect(() => {
+    if (!backendReady) return;
+    const fadeTimer = setTimeout(() => setSplashFading(true), 950);
+    const hideTimer = setTimeout(() => setSplashVisible(false), 1350);
+    return () => {
+      clearTimeout(fadeTimer);
+      clearTimeout(hideTimer);
+    };
+  }, [backendReady]);
 
   // Boot: wait for local Python engine, load saved preset folder, combos, and AI models catalog
   useEffect(() => {
@@ -51,6 +72,23 @@ export default function App() {
             ]);
             setAICatalog(catalogRes);
             setCombos(combosRes.combos);
+            const localPrefs = (() => { try { return JSON.parse(localStorage.getItem('mgphoto.preferences.v1') || '{}'); } catch { return {}; } })();
+            if (cfgRes.export_format || cfgRes.export_quality || cfgRes.export_quality_mode || cfgRes.preserve_metadata !== undefined) {
+              const legacy = {
+                schemaVersion: 1,
+                theme: ['light', 'dark', 'system'].includes(localPrefs.theme) ? localPrefs.theme : 'system',
+                uiScale: [90, 100, 110, 120].includes(localPrefs.uiScale) ? localPrefs.uiScale : 100,
+                density: localPrefs.density || 'comfortable',
+                reducedMotion: Boolean(localPrefs.reducedMotion), tooltips: localPrefs.tooltips !== false,
+                rememberWorkspace: true, showFilmstrip: true, showHistogram: true, showFaceBoxes: false,
+                viewerBackground: 'graphite', autoFitOnPhotoChange: true, confirmReset: true, autoUpdatePreview: true,
+                exportFormat: cfgRes.export_format || 'jpeg', jpegQuality: cfgRes.export_quality || 92,
+                exportQuality: cfgRes.export_quality_mode || 'maximum', preserveExif: cfgRes.preserve_metadata ?? true,
+              };
+              if (!localPrefs.exportFormat) {
+                try { localStorage.setItem('mgphoto.preferences.v1', JSON.stringify({ ...legacy, ...localPrefs })); } catch { /* best-effort migration */ }
+              }
+            }
             // Restore saved 3D .cube LUTs from Dexie IndexedDB
             loadAllLUTsFromDB().then((stored) => {
               if (stored.length > 0) {
@@ -67,6 +105,11 @@ export default function App() {
             });
             if (cfgRes.recent_albums) {
               setRecentAlbums(cfgRes.recent_albums);
+            }
+            if (localPrefs.rememberWorkspace !== false && cfgRes.last_album_folder && !useAppStore.getState().albumFolder) {
+              api.scanAlbum(cfgRes.last_album_folder).then((album) => {
+                if (!cancelled) setAlbum(album.folder, album.photos, album.album_name, album.sub_albums, album.recent_albums);
+              }).catch(() => {});
             }
             if (cfgRes.preset_folder) {
               api
@@ -132,10 +175,19 @@ export default function App() {
 
   if (!backendReady) {
     return (
-      <div className="h-screen w-screen bg-[#F7F8FA] flex flex-col items-center justify-center gap-3 text-center">
-        <Loader2 className="w-8 h-8 text-[#2563EB] animate-spin" />
-        <div className="text-sm font-bold text-[#111827]">Đang khởi động lõi xử lý ảnh mgPhoto...</div>
-        <div className="text-xs text-[#6B7280]">Kết nối bộ máy RAW, XMP & GPU AI Local</div>
+      <div className="mg-keep-dark h-full w-full bg-[#0B0F19] flex flex-col items-center justify-center gap-5 text-center select-none">
+        <div className="relative flex flex-col items-center gap-3">
+          <div className="w-40 h-40 rounded-3xl bg-white/[0.03] border border-white/10 shadow-2xl flex items-center justify-center p-4">
+            <MgPhotoLogo variant="full" className="w-full h-full text-white" />
+          </div>
+          <div className="text-xs font-medium tracking-[0.22em] uppercase text-slate-300">
+            See More. Create Better.
+          </div>
+        </div>
+        <div className="flex items-center gap-2 text-xs text-slate-400">
+          <Loader2 className="w-4 h-4 text-[#3B82F6] animate-spin" />
+          <span>Đang khởi động lõi xử lý RAW, XMP &amp; Deep AI Local...</span>
+        </div>
       </div>
     );
   }
@@ -196,7 +248,7 @@ export default function App() {
 
   return (
     <div
-      className="h-screen w-screen flex flex-col bg-[#F7F8FA] overflow-hidden relative"
+      className={`h-full w-full flex flex-col bg-[#0D1117] text-[#F3F4F6] overflow-hidden relative ${reducedMotion ? '[&_*]:!transition-none [&_*]:!animate-none' : ''}`}
       onDragOver={(e) => {
         e.preventDefault();
         setDragOver(true);
@@ -226,23 +278,39 @@ export default function App() {
       {dragOver && (
         <div
           onDragLeave={() => setDragOver(false)}
-          className="fixed inset-0 z-50 bg-[#2563EB]/10 backdrop-blur-[2px] flex items-center justify-center p-8 pointer-events-none"
+          className="fixed inset-0 z-50 bg-[#3B82F6]/15 backdrop-blur-[3px] flex items-center justify-center p-8 pointer-events-none"
         >
-          <div className="bg-white border-2 border-dashed border-[#2563EB] rounded-2xl px-10 py-8 shadow-2xl text-center space-y-2">
-            <UploadCloud className="w-10 h-10 text-[#2563EB] mx-auto" />
-            <div className="text-sm font-bold text-[#111827]">
+          <div className="bg-[#161B22] border-2 border-dashed border-[#3B82F6] rounded-2xl px-10 py-8 shadow-2xl text-center space-y-2">
+            <UploadCloud className="w-10 h-10 text-[#60A5FA] mx-auto" />
+            <div className="text-sm font-bold text-[#F3F4F6]">
               Thả ảnh hoặc thư mục Album vào đây
             </div>
-            <div className="text-xs text-[#6B7280]">
+            <div className="text-xs text-[#9CA3AF]">
               Hỗ trợ JPEG, PNG, WebP và ảnh RAW (CR2, CR3, NEF, ARW, DNG...)
             </div>
           </div>
         </div>
       )}
 
+      {/* Branded Startup Splash Overlay (smooth fade-out once engine is ready) */}
+      {splashVisible && (
+        <div
+          className={`mg-keep-dark fixed inset-0 z-[100] bg-[#0B0F19] flex flex-col items-center justify-center gap-4 text-center select-none transition-opacity duration-400 ${
+            splashFading ? 'opacity-0 pointer-events-none' : 'opacity-100'
+          }`}
+        >
+          <div className="w-44 h-44 rounded-3xl bg-white/[0.04] border border-white/10 shadow-2xl flex items-center justify-center p-4">
+            <MgPhotoLogo variant="full" className="w-full h-full text-white" />
+          </div>
+          <div className="text-xs font-medium tracking-[0.22em] uppercase text-slate-300">
+            See More. Create Better.
+          </div>
+        </div>
+      )}
+
       {/* Clean Studio Toast */}
       {toastMessage && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-[#111827] text-white text-xs font-medium shadow-lg">
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-[#1E2530] border border-[#364152] text-[#F3F4F6] text-xs font-medium shadow-2xl">
           {toastMessage}
         </div>
       )}

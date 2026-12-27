@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 
 from .face_analyzer import DetectedFace, face_analyzer
-from .model_manager import model_manager
+from .model_manager import AI_MODELS, model_manager
 from core.scheduler import scheduler
 
 _FFHQ_512_TEMPLATE = np.array(
@@ -72,7 +72,8 @@ def _tiled_onnx_denoise(
 
             blob = np.transpose(tile_pad, (2, 0, 1))[None, ...].astype(np.float32)
             with scheduler.gpu_slot():
-                pred = sess.run(None, {inp_name: blob})[0][0]
+                filename = AI_MODELS[model_id].primary_file
+                pred = model_manager.run_onnx_inference(filename, {inp_name: blob})[0][0]
             pred_hwc = np.clip(np.transpose(pred, (1, 2, 0)), 0.0, 1.0)
 
             if pred_hwc.shape[0] != tile_pad.shape[0] or pred_hwc.shape[1] != tile_pad.shape[1]:

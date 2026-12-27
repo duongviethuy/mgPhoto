@@ -4,10 +4,12 @@ import { ImageQualityEvaluator } from './ImageQualityEvaluator';
 import { OptimizationProgress, ParameterOptimizer } from './ParameterOptimizer';
 import {
   AutoDevelopMode,
+  AutoDevelopQualityMode,
   AutoDevelopReport,
   CustomAutoDevelopPrefs,
   DEFAULT_CUSTOM_PREFS,
   DEFAULT_SCORING_WEIGHTS,
+  DeepAIPresetId,
   SceneMetrics,
   ScoringWeights,
 } from './types';
@@ -23,10 +25,23 @@ async function loadImageProxy(
   height: number;
 }> {
   const img = new Image();
-  img.crossOrigin = 'anonymous';
+  if (!imageUrl.startsWith('data:') && !imageUrl.startsWith('blob:')) {
+    img.crossOrigin = 'anonymous';
+  }
   await new Promise<void>((resolve, reject) => {
-    img.onload = () => resolve();
-    img.onerror = () => reject(new Error('Không thể tải ảnh để phân tích AI.'));
+    img.onload = () => {
+      if ((img.naturalWidth || 0) === 0) {
+        reject(new Error('Ảnh trả về rỗng (0×0 px).'));
+      } else {
+        resolve();
+      }
+    };
+    img.onerror = () =>
+      reject(
+        new Error(
+          'Không thể kết nối máy chủ ảnh cục bộ (127.0.0.1:18765) để nạp ảnh phân tích AI.'
+        )
+      );
     img.src = imageUrl;
   });
 
@@ -67,14 +82,26 @@ export class AutoDevelopEngine {
       weights?: ScoringWeights;
       customPrefs?: CustomAutoDevelopPrefs;
       referenceMetrics?: SceneMetrics | null;
+      qualityMode?: AutoDevelopQualityMode;
+      deepPreset?: DeepAIPresetId;
+      maxCandidates?: number;
+      refinementRounds?: number;
+      maxInferenceTime?: number;
+      earlyStopping?: boolean;
+      neuralScoring?: boolean;
+      preserveOriginalIfWorse?: boolean;
       onProgress?: (p: OptimizationProgress) => void;
     }
   ): Promise<AutoDevelopReport> {
     // 1. Primary Studio Neural Engine (BiSeNet True Face Skin + Google MUSIQ + CLIP-IQA+ + Zero-DCE++)
+    let backendError: string | null = null;
     if (options?.imagePath) {
       try {
         options.onProgress?.({
-          stage: 'Tách vùng da mặt BiSeNet & chạy Google MUSIQ + CLIP-IQA+...',
+          stage:
+            options.qualityMode === 'deep'
+              ? 'Đang phân tích ảnh & chạy Deep AI nhiều vòng...'
+              : 'Đang phân tích ảnh & chấm điểm AI...',
           percent: 35,
         });
         const report = await api.autoDevelopPhoto({
@@ -84,11 +111,20 @@ export class AutoDevelopEngine {
           weights: options.weights ?? DEFAULT_SCORING_WEIGHTS,
           reference_path: options.referencePath ?? null,
           fast_batch: options.fastBatch ?? false,
+          quality_mode: options.qualityMode,
+          deep_preset: options.deepPreset,
+          max_candidates: options.maxCandidates,
+          refinement_rounds: options.refinementRounds,
+          max_inference_time: options.maxInferenceTime,
+          early_stopping: options.earlyStopping,
+          neural_scoring: options.neuralScoring,
+          preserve_original_if_worse: options.preserveOriginalIfWorse,
         });
-        options.onProgress?.({ stage: 'Hoàn tất tối ưu Neural AI!', percent: 100 });
+        options.onProgress?.({ stage: 'Đang xác nhận kết quả...', percent: 100 });
         return report;
-      } catch (err) {
-        console.warn('Neural backend auto-develop fallback to WebGL2:', err);
+      } catch (err: any) {
+        backendError = err?.message || String(err);
+        console.warn('Neural backend auto-develop fallback to WebGL2:', backendError);
       }
     }
 
@@ -96,7 +132,21 @@ export class AutoDevelopEngine {
     const t0 = performance.now();
     options?.onProgress?.({ stage: 'Nạp bản xem trước WebGL2...', percent: 10 });
 
-    const { canvas, rgba, width, height } = await loadImageProxy(imageUrl);
+    let proxy: { canvas: HTMLCanvasElement; rgba: Uint8ClampedArray; width: number; height: number };
+    try {
+      proxy = await loadImageProxy(imageUrl);
+    } catch (proxyErr: any) {
+      if (backendError) {
+        if (backendError.toLowerCase().includes('failed to fetch')) {
+          throw new Error(
+            'Không kết nối được lõi xử lý AI cục bộ (127.0.0.1:18765). Hãy khởi động lại ứng dụng mgPhoto.'
+          );
+        }
+        throw new Error(`Lõi AI backend báo lỗi: ${backendError}`);
+      }
+      throw proxyErr;
+    }
+    const { canvas, rgba, width, height } = proxy;
     const modelAvailability = await ImageQualityEvaluator.checkModelAvailability();
 
     options?.onProgress?.({ stage: 'Phân tích ánh sáng, cân bằng trắng & thể loại...', percent: 22 });

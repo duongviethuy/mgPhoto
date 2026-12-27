@@ -15,42 +15,49 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { api, pickFolderDialog } from '../api/client';
-import { PixiViewportStage } from '../engine/pixiViewportStage';
 import { WebGLColorEngine } from '../engine/webglColorEngine';
 import { useAppStore } from '../store/useAppStore';
-import { FaceBox } from '../types';
+import { readSynchronousPreferences } from '../store/preferences';
+import { createDefaultEdit, FaceBox } from '../types';
+
+const EMPTY_EDIT = createDefaultEdit();
 
 export const ImageViewport: React.FC = () => {
-  const {
-    photos,
-    activePhotoId,
-    editsByPhoto,
-    compareMode,
-    showFaceBoxes,
-    manualFaceMode,
-    cropMode,
-    detectedFaces,
-    renderElapsedMs,
-    customLUTs,
-    activeLutId,
-    lutStrength,
-    getEdit,
-    setAlbum,
-    addPhotos,
-    setDetectedFaces,
-    setHistogram,
-    updateActiveAdjust,
-    setCropMode,
-    setManualFaceMode,
-    addManualFace,
-    toggleFaceSelected,
-    selectOnlyFace,
-    removeOrExcludeFace,
-    showToast,
-  } = useAppStore();
+  // Narrow selectors prevent unrelated toast/progress/history updates from
+  // rerendering the canvas and its large overlay tree.
+  const photos = useAppStore((s) => s.photos);
+  const activePhotoId = useAppStore((s) => s.activePhotoId);
+  const activeEdit = useAppStore((s) => activePhotoId ? s.editsByPhoto[activePhotoId] || EMPTY_EDIT : EMPTY_EDIT);
+  const compareMode = useAppStore((s) => s.compareMode);
+  const showFaceBoxes = useAppStore((s) => s.showFaceBoxes);
+  const manualFaceMode = useAppStore((s) => s.manualFaceMode);
+  const cropMode = useAppStore((s) => s.cropMode);
+  const detectedFaces = useAppStore((s) => s.detectedFaces);
+  const renderElapsedMs = useAppStore((s) => s.renderElapsedMs);
+  const customLUTs = useAppStore((s) => s.customLUTs);
+  const activeLutId = useAppStore((s) => s.activeLutId);
+  const lutStrength = useAppStore((s) => s.lutStrength);
+  const setAlbum = useAppStore((s) => s.setAlbum);
+  const addPhotos = useAppStore((s) => s.addPhotos);
+  const setDetectedFaces = useAppStore((s) => s.setDetectedFaces);
+  const setHistogram = useAppStore((s) => s.setHistogram);
+  const updateActiveAdjust = useAppStore((s) => s.updateActiveAdjust);
+  const setCropMode = useAppStore((s) => s.setCropMode);
+  const setManualFaceMode = useAppStore((s) => s.setManualFaceMode);
+  const addManualFace = useAppStore((s) => s.addManualFace);
+  const toggleFaceSelected = useAppStore((s) => s.toggleFaceSelected);
+  const selectOnlyFace = useAppStore((s) => s.selectOnlyFace);
+  const removeOrExcludeFace = useAppStore((s) => s.removeOrExcludeFace);
+  const showToast = useAppStore((s) => s.showToast);
+  const [histogramEnabled, setHistogramEnabled] = useState(() => readSynchronousPreferences().showHistogram);
+
+  useEffect(() => {
+    const sync = (event: Event) => setHistogramEnabled((event as CustomEvent).detail.showHistogram);
+    window.addEventListener('mgphoto-preferences-changed', sync);
+    return () => window.removeEventListener('mgphoto-preferences-changed', sync);
+  }, []);
 
   const activePhoto = photos.find((p) => p.id === activePhotoId) || null;
-  const activeEdit = getEdit(activePhotoId);
 
   const [baseImgUrl, setBaseImgUrl] = useState<string | null>(null);
   const [textureVersion, setTextureVersion] = useState(0);
@@ -65,7 +72,7 @@ export const ImageViewport: React.FC = () => {
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pixiHostRef = useRef<HTMLDivElement>(null);
-  const pixiStageRef = useRef<PixiViewportStage | null>(null);
+  const pixiStageRef = useRef<import('../engine/pixiViewportStage').PixiViewportStage | null>(null);
   const glEngineRef = useRef<WebGLColorEngine | null>(null);
   const workerRef = useRef<Worker | null>(null);
   const histReqRef = useRef(0);
@@ -95,25 +102,29 @@ export const ImageViewport: React.FC = () => {
     };
   }, [setHistogram]);
 
-  // Initialize PixiJS v8 GPU Stage overlay for crisp hardware Rule-of-Thirds crop grid
+  // Load PixiJS only when crop tools are used; keep its 500k+ chunk off normal startup.
   useEffect(() => {
+    if (!cropMode) return;
     const host = pixiHostRef.current;
     if (!host) return;
     let alive = true;
-    const stage = new PixiViewportStage();
-    stage
-      .init(host)
-      .then(() => {
-        if (alive) pixiStageRef.current = stage;
-        else stage.destroy();
+    let stage: import('../engine/pixiViewportStage').PixiViewportStage | null = null;
+    import('../engine/pixiViewportStage')
+      .then(({ PixiViewportStage }) => {
+        if (!alive) return;
+        stage = new PixiViewportStage();
+        return stage.init(host).then(() => {
+          if (alive) pixiStageRef.current = stage;
+          else stage?.destroy();
+        });
       })
       .catch(() => {});
     return () => {
       alive = false;
-      stage.destroy();
-      pixiStageRef.current = null;
+      stage?.destroy();
+      if (pixiStageRef.current === stage) pixiStageRef.current = null;
     };
-  }, [activePhoto?.id]);
+  }, [cropMode]);
 
   // Initialize WebGL2 GPU Engine once canvas mounts
   useEffect(() => {
@@ -322,7 +333,7 @@ export const ImageViewport: React.FC = () => {
       }
 
       // Compute 256-bin RGB Histogram off the main thread in Web Worker!
-      if (workerRef.current) {
+      if (histogramEnabled && workerRef.current) {
         const rgba = glEngineRef.current.sampleHistogramPixels();
         if (rgba) {
           const id = ++histReqRef.current;
@@ -339,6 +350,7 @@ export const ImageViewport: React.FC = () => {
     holdOriginal,
     cropMode,
     textureVersion,
+    histogramEnabled,
   ]);
 
   const handleOpenAlbum = async () => {
@@ -499,8 +511,10 @@ export const ImageViewport: React.FC = () => {
 
   if (!activePhoto) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center bg-[#F7F8FA] p-8 text-center">
+      <div className="flex-1 flex flex-col items-center justify-center bg-[var(--viewer-bg)] p-8 text-center">
         <input
+          id="viewport-upload-input"
+          name="viewport-upload-input"
           ref={fileInputRef}
           type="file"
           multiple
@@ -508,30 +522,31 @@ export const ImageViewport: React.FC = () => {
           onChange={handleFileInputChange}
           className="hidden"
         />
-        <div className="max-w-lg bg-white border border-[#E5E7EB] rounded-2xl p-8 shadow-sm space-y-5">
-          <div className="w-14 h-14 rounded-2xl bg-[#EFF6FF] text-[#2563EB] flex items-center justify-center mx-auto">
+        <div className="max-w-lg bg-[#161B22] border border-[#262E3D] rounded-2xl p-8 shadow-2xl space-y-5">
+          <div className="w-14 h-14 rounded-2xl bg-[#1E3A5F]/50 border border-[#3B82F6]/30 text-[#60A5FA] flex items-center justify-center mx-auto">
             <UploadCloud className="w-7 h-7" />
           </div>
           <div className="space-y-1.5">
-            <h2 className="text-base font-bold text-[#111827]">Bắt đầu chỉnh sửa Album ảnh</h2>
-            <p className="text-xs text-[#6B7280] leading-relaxed">
-              Chọn cả <b>thư mục làm Album</b> (giống Lightroom) hoặc <b>tải ảnh trực tiếp lên</b>{' '}
-              (JPEG, PNG, RAW). Bạn cũng có thể kéo thả ảnh hoặc thư mục thẳng vào cửa sổ này.
+            <h2 className="text-base font-bold text-[#F3F4F6]">Bắt đầu chỉnh sửa Album ảnh</h2>
+            <p className="text-xs text-[#9CA3AF] leading-relaxed">
+              Chọn cả <b className="text-[#E5E7EB]">thư mục làm Album</b> (giống Lightroom) hoặc{' '}
+              <b className="text-[#E5E7EB]">tải ảnh trực tiếp lên</b> (JPEG, PNG, RAW). Bạn cũng có
+              thể kéo thả ảnh hoặc thư mục thẳng vào cửa sổ này.
             </p>
           </div>
           <div className="flex items-center justify-center gap-2.5 flex-wrap">
             <button
               onClick={handleOpenAlbum}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold shadow-sm transition-colors"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs font-semibold shadow-sm transition-colors"
             >
               <FolderOpen className="w-4 h-4" />
               Chọn thư mục Album
             </button>
             <button
               onClick={handleUploadDirect}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-[#F7F8FA] text-[#111827] border border-[#D1D5DB] text-xs font-semibold shadow-sm transition-colors"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#1E2530] hover:bg-[#262F3D] text-[#F3F4F6] border border-[#364152] text-xs font-semibold shadow-sm transition-colors"
             >
-              <ImagePlus className="w-4 h-4 text-[#2563EB]" />
+              <ImagePlus className="w-4 h-4 text-[#60A5FA]" />
               Tải ảnh trực tiếp lên
             </button>
           </div>
@@ -543,7 +558,7 @@ export const ImageViewport: React.FC = () => {
   return (
     <div
       ref={viewportRef}
-      className={`flex-1 flex flex-col bg-[#F1F3F6] relative overflow-hidden ${
+      className={`mg-photo-viewer flex-1 flex flex-col bg-[#12161D] relative overflow-hidden ${
         manualFaceMode
           ? 'cursor-crosshair'
           : zoom > 1
@@ -581,14 +596,14 @@ export const ImageViewport: React.FC = () => {
       {cropMode && (
         <div
           onMouseDown={(e) => e.stopPropagation()}
-          className="absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-white/95 backdrop-blur border border-[#E5E7EB] shadow-md rounded-xl px-3 py-2 flex items-center gap-2 text-xs"
+          className="absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-[#161B22]/95 backdrop-blur border border-[#364152] shadow-2xl rounded-xl px-3 py-2 flex items-center gap-2 text-xs text-[#E5E7EB] whitespace-nowrap"
         >
-          <span className="font-semibold text-[#111827] mr-1">Cắt & Xoay:</span>
+          <span className="font-semibold text-[#F3F4F6] mr-1">Cắt &amp; Xoay:</span>
           <button
             onClick={() =>
               updateActiveAdjust({ rotate_deg: (activeEdit.adjust.rotate_deg - 90) % 360 })
             }
-            className="p-1.5 rounded-lg hover:bg-[#F1F3F6]"
+            className="p-1.5 rounded-lg hover:bg-[#262F3D]"
             title="Xoay trái 90°"
           >
             <RotateCcw className="w-3.5 h-3.5" />
@@ -597,12 +612,12 @@ export const ImageViewport: React.FC = () => {
             onClick={() =>
               updateActiveAdjust({ rotate_deg: (activeEdit.adjust.rotate_deg + 90) % 360 })
             }
-            className="p-1.5 rounded-lg hover:bg-[#F1F3F6]"
+            className="p-1.5 rounded-lg hover:bg-[#262F3D]"
             title="Xoay phải 90°"
           >
             <RotateCw className="w-3.5 h-3.5" />
           </button>
-          <div className="h-4 w-px bg-[#E5E7EB]" />
+          <div className="h-4 w-px bg-[#364152]" />
           {[
             { label: 'Gốc', ratio: null },
             { label: '1:1', ratio: 1 },
@@ -613,14 +628,14 @@ export const ImageViewport: React.FC = () => {
             <button
               key={opt.label}
               onClick={() => applyAspectCrop(opt.ratio)}
-              className="px-2 py-1 rounded-md bg-[#F7F8FA] hover:bg-[#EFF6FF] hover:text-[#2563EB] border border-[#E5E7EB] font-medium"
+              className="px-2 py-1 rounded-md bg-[#1E2530] hover:bg-[#262F3D] hover:text-[#60A5FA] border border-[#262E3D] font-medium"
             >
               {opt.label}
             </button>
           ))}
           <button
             onClick={() => setCropMode(false)}
-            className="ml-1 px-2.5 py-1 rounded-md bg-[#2563EB] text-white font-medium"
+            className="ml-1 px-2.5 py-1 rounded-md bg-[#3B82F6] hover:bg-[#2563EB] text-white font-medium"
           >
             Xong
           </button>
@@ -641,7 +656,7 @@ export const ImageViewport: React.FC = () => {
       >
         <div
           ref={stageRef}
-          className={`relative max-w-full max-h-full flex items-center justify-center shadow-lg rounded-lg overflow-hidden bg-white ${
+          className={`relative max-w-full max-h-full flex items-center justify-center shadow-2xl rounded-md overflow-hidden bg-[#0B0F19] ring-1 ring-white/10 ${
             isPanning ? '' : 'transition-transform duration-100'
           }`}
           style={{
@@ -782,51 +797,53 @@ export const ImageViewport: React.FC = () => {
         </div>
       </div>
 
-      {/* Bottom Floating Status & Zoom Controls */}
+      {/* Bottom Floating Status & Zoom Controls (uniform height, zero wrapping at 1280px) */}
       <div
         onMouseDown={(e) => e.stopPropagation()}
-        className="absolute bottom-3 left-4 right-4 flex items-center justify-between pointer-events-none"
+        className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none"
       >
-        <div className="pointer-events-auto flex items-center gap-2 bg-white/90 backdrop-blur border border-[#E5E7EB] px-2.5 py-1 rounded-lg shadow-sm text-[11px] text-[#374151]">
-          <span className="font-semibold text-[#111827] max-w-[180px] truncate">
+        <div className="pointer-events-auto h-7 flex items-center gap-2 bg-[#161B22]/90 backdrop-blur border border-[#262E3D] px-2.5 rounded-lg shadow-lg text-[11px] text-[#9CA3AF] whitespace-nowrap min-w-0">
+          <span className="font-semibold text-[#F3F4F6] max-w-[150px] xl:max-w-[200px] truncate">
             {activePhoto.name}
           </span>
           {activePhoto.is_raw && (
-            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold text-[10px]">
+            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold text-[10px] shrink-0">
               RAW
             </span>
           )}
           {aiBusy ? (
-            <span className="flex items-center gap-1 text-violet-600 font-medium">
+            <span className="flex items-center gap-1 text-violet-400 font-medium shrink-0">
               <Loader2 className="w-3 h-3 animate-spin" />
               Đang tính AI GPU...
             </span>
           ) : (
-            <span className="flex items-center gap-1 text-emerald-600 font-semibold">
+            <span className="flex items-center gap-1 text-emerald-400 font-semibold shrink-0">
               <Zap className="w-3 h-3" />
               {gpuMs > 0 ? `${gpuMs} ms GPU` : 'WebGL2'}
               {renderElapsedMs > 0 && needsBackendBase ? ` (AI ${renderElapsedMs} ms)` : ''}
             </span>
           )}
-          <span className="hidden xl:inline text-[#9CA3AF] border-l border-[#E5E7EB] pl-2">
+          <span className="hidden 2xl:inline text-[#6B7280] border-l border-[#262E3D] pl-2">
             Ctrl + Cuộn: Zoom • Kéo: Di chuyển • Giữ Space: Xem gốc
           </span>
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-1 bg-white/90 backdrop-blur border border-[#E5E7EB] p-1 rounded-lg shadow-sm">
+        <div className="pointer-events-auto h-7 flex items-center gap-0.5 bg-[#161B22]/90 backdrop-blur border border-[#262E3D] px-1 rounded-lg shadow-lg shrink-0">
           <button
             onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))}
-            className="p-1 rounded hover:bg-[#F1F3F6] text-[#374151]"
+            aria-label="Thu nhỏ"
+            className="p-1 rounded hover:bg-[#262F3D] text-[#D1D5DB]"
             title="Thu nhỏ"
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
-          <span className="text-[11px] font-medium w-10 text-center text-[#111827]">
+          <span className="text-[11px] font-medium w-10 text-center text-[#F3F4F6] tabular-nums">
             {Math.round(zoom * 100)}%
           </span>
           <button
             onClick={() => setZoom((z) => Math.min(5, +(z + 0.25).toFixed(2)))}
-            className="p-1 rounded hover:bg-[#F1F3F6] text-[#374151]"
+            aria-label="Phóng to"
+            className="p-1 rounded hover:bg-[#262F3D] text-[#D1D5DB]"
             title="Phóng to"
           >
             <ZoomIn className="w-3.5 h-3.5" />
@@ -836,7 +853,8 @@ export const ImageViewport: React.FC = () => {
               setZoom(1);
               setPan({ x: 0, y: 0 });
             }}
-            className="p-1 rounded hover:bg-[#F1F3F6] text-[#374151]"
+            aria-label="Vừa khung"
+            className="p-1 rounded hover:bg-[#262F3D] text-[#D1D5DB]"
             title="Vừa khung (100%)"
           >
             <Maximize2 className="w-3.5 h-3.5" />

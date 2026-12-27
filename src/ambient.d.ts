@@ -3,6 +3,11 @@ declare module 'culori' {
   export function formatHex(color: unknown): string | undefined;
 }
 
+declare module '*.svg?raw' {
+  const svgRaw: string;
+  export default svgRaw;
+}
+
 declare module 'libraw-wasm' {
   export default class LibRaw {
     open(buffer: Uint8Array, options?: Record<string, unknown>): Promise<void>;
