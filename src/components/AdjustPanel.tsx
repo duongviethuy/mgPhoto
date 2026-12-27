@@ -1,35 +1,38 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Box,
   Camera,
   Check,
   ChevronDown,
   ChevronRight,
   Crop,
+  Focus,
   Layers,
   Loader2,
   Palette,
   PlusSquare,
   RotateCcw,
+  ScanFace,
   Search,
-  Settings,
+  Settings2,
   ShieldCheck,
-  Sliders,
   SlidersHorizontal,
-  Sparkles,
   Sun,
   Trash2,
   TrendingUp,
   Upload,
   UserCheck,
   Users,
-  Wand2,
+  WandSparkles,
   X,
 } from 'lucide-react';
 import { AutoDevelopEngine } from '../ai/AutoDevelopEngine';
 import {
   AutoDevelopMode,
   AutoDevelopQualityMode,
+  AutoDevelopSceneType,
+  AutoDevelopStyle,
   CustomAutoDevelopPrefs,
   DEEP_AI_PRESET_META,
   DEFAULT_CUSTOM_PREFS,
@@ -280,9 +283,12 @@ export const AdjustPanel: React.FC = () => {
     calibration: false,
   });
   const [hslTab, setHslTab] = useState<'hsl_hue' | 'hsl_sat' | 'hsl_lum' | 'all'>('hsl_hue');
-  const [aiMode, setAiMode] = useState<AutoDevelopMode>('auto');
+  const [editStyle, setEditStyle] = useState<AutoDevelopStyle>('natural');
+  const [sceneType, setSceneType] = useState<AutoDevelopSceneType>('auto');
   const [deepSettings, setDeepSettings] = useState<DeepAISettings>(DEFAULT_DEEP_AI_SETTINGS);
   const [showDeepAdvanced, setShowDeepAdvanced] = useState(false);
+  const [showAiDiagnostics, setShowAiDiagnostics] = useState(false);
+  const [showFaceAdvanced, setShowFaceAdvanced] = useState(false);
   const [customPrefs, setCustomPrefs] = useState<CustomAutoDevelopPrefs>(DEFAULT_CUSTOM_PREFS);
   const [analyzingSingle, setAnalyzingSingle] = useState(false);
   const [analyzingBatch, setAnalyzingBatch] = useState<'auto' | 'match' | null>(null);
@@ -290,22 +296,26 @@ export const AdjustPanel: React.FC = () => {
 
   const activePhoto = useMemo(() => photos.find((p) => p.id === activePhotoId) || null, [photos, activePhotoId]);
 
-  const runAndApplySinglePhoto = async (targetMode: AutoDevelopMode = aiMode) => {
+  const runAndApplySinglePhoto = async (
+    targetStyle: AutoDevelopStyle = editStyle,
+    targetScene: AutoDevelopSceneType = sceneType
+  ) => {
     if (!activePhoto) return;
     setAnalyzingSingle(true);
     setOptProgress({
       stage:
         deepSettings.qualityMode === 'deep'
-          ? 'Đang phân tích ảnh & chạy Deep AI nhiều vòng...'
-          : 'Đang phân tích ảnh...',
+          ? 'Đang phân tích ảnh và tinh chỉnh chuyên sâu...'
+          : 'Đang phân tích ảnh và đánh giá chất lượng...',
       percent: 15,
     });
     try {
       const report = await AutoDevelopEngine.run(
         api.originalUrl(activePhoto.path, 600),
-        targetMode,
+        targetStyle as AutoDevelopMode,
         {
           imagePath: activePhoto.path,
+          sceneType: targetScene,
           faceCount: detectedFaces.length,
           customPrefs,
           qualityMode: deepSettings.qualityMode,
@@ -326,26 +336,58 @@ export const AdjustPanel: React.FC = () => {
       applyAutoDevelopReport(activePhoto.id, report, intensity);
       showToast(
         report.preservedOriginal
-          ? `Giữ ảnh gốc an toàn (${report.originalScore.total}/100 • ${report.candidatesTested} phương án).`
-          : `[${(report.qualityMode || deepSettings.qualityMode).toUpperCase()}] ${report.originalScore.total} → ${report.optimizedScore.total} điểm (${report.candidatesTested} phương án, ${report.refinementRounds ?? 0} vòng • ${report.elapsedMs} ms)`
+          ? 'Ảnh gốc đã cân bằng tốt — giữ nguyên ảnh gốc.'
+          : `Đã tự động cân chỉnh ảnh trong ${Math.round(report.elapsedMs)} ms.`,
+        'success'
       );
     } catch (err: any) {
-      showToast(`Lỗi phân tích AI: ${err.message || err}`);
+      showToast(`Lỗi tự động cân chỉnh: ${err.message || err}`, 'error');
     } finally {
       setAnalyzingSingle(false);
       setOptProgress(null);
     }
   };
 
-  const handleSelectAiMode = (nextMode: AutoDevelopMode) => {
-    setAiMode(nextMode);
+  const handleSelectEditStyle = (nextStyle: AutoDevelopStyle) => {
+    setEditStyle(nextStyle);
     if (currentReport && activePhoto && !analyzingSingle && analyzingBatch === null) {
-      void runAndApplySinglePhoto(nextMode);
+      void runAndApplySinglePhoto(nextStyle, sceneType);
     }
   };
 
+  const handleSelectSceneType = (nextScene: AutoDevelopSceneType) => {
+    setSceneType(nextScene);
+    if (currentReport && activePhoto && !analyzingSingle && analyzingBatch === null) {
+      void runAndApplySinglePhoto(editStyle, nextScene);
+    }
+  };
+
+  // Reflect live WebSocket batch progress without aggressive HTTP polling
+  useEffect(() => {
+    if (analyzingBatch === null || !autoDevelopProgress) return;
+    const stageVi = STAGE_LABELS_VI[autoDevelopProgress.stage || ''] || autoDevelopProgress.stage || 'Đang xử lý';
+    const etaTxt =
+      typeof autoDevelopProgress.estimated_remaining_sec === 'number' && autoDevelopProgress.estimated_remaining_sec > 0
+        ? ` • còn khoảng ${Math.ceil(autoDevelopProgress.estimated_remaining_sec)} giây`
+        : '';
+    setOptProgress({
+      stage: `${stageVi} (${autoDevelopProgress.completed || 0}/${autoDevelopProgress.total || photos.length}): ${autoDevelopProgress.current_file || ''}${etaTxt}`,
+      percent: Math.round(autoDevelopProgress.percent || 0),
+    });
+  }, [analyzingBatch, autoDevelopProgress, photos.length]);
+
   const handleAnalyzeBatchAlbum = async (matchReference: boolean) => {
     if (photos.length === 0) return;
+    if (
+      photos.length > 1 &&
+      !window.confirm(
+        matchReference
+          ? `Khớp ánh sáng và màu sắc của toàn bộ ${photos.length} ảnh theo ảnh hiện tại?`
+          : `Tự động cân chỉnh ánh sáng và màu sắc cho toàn bộ ${photos.length} ảnh trong album?`
+      )
+    ) {
+      return;
+    }
     setAnalyzingBatch(matchReference ? 'match' : 'auto');
     try {
       const refPath = matchReference && activePhoto ? activePhoto.path : null;
@@ -353,7 +395,8 @@ export const AdjustPanel: React.FC = () => {
       try {
         startRes = await api.startAutoDevelopBatch({
           image_paths: photos.map((p) => p.path),
-          mode: aiMode,
+          mode: editStyle as AutoDevelopMode,
+          scene_type: sceneType,
           custom_prefs: customPrefs,
           reference_path: refPath,
           quality_mode: deepSettings.qualityMode,
@@ -379,8 +422,9 @@ export const AdjustPanel: React.FC = () => {
               percent: Math.round(((done + 0.5) / photos.length) * 100),
             });
             try {
-              const report = await AutoDevelopEngine.run(api.originalUrl(p.path, 480), aiMode, {
+              const report = await AutoDevelopEngine.run(api.originalUrl(p.path, 480), editStyle as AutoDevelopMode, {
                 imagePath: p.path,
+                sceneType,
                 referencePath: refPath,
                 qualityMode: deepSettings.qualityMode,
                 deepPreset: deepSettings.deepPreset,
@@ -394,8 +438,9 @@ export const AdjustPanel: React.FC = () => {
           }
           showToast(
             matchReference
-              ? `Đã khớp sáng & màu theo ảnh mẫu cho ${done}/${photos.length} ảnh!`
-              : `Đã tự động phân tích & cân màu AI cho ${done}/${photos.length} ảnh!`
+              ? `Đã khớp sáng và màu theo ảnh mẫu cho ${done}/${photos.length} ảnh.`
+              : `Đã tự động cân chỉnh cho ${done}/${photos.length} ảnh.`,
+            'success'
           );
           return;
         }
@@ -403,18 +448,10 @@ export const AdjustPanel: React.FC = () => {
       }
 
       const jobId = startRes.job_id;
+      // Low-frequency fallback check (1200ms) while WebSocket pushes live per-photo results
       while (true) {
-        await new Promise((r) => setTimeout(r, 350));
+        await new Promise((r) => setTimeout(r, 1200));
         const st = await api.getAutoDevelopJob(jobId);
-        const stageVi = STAGE_LABELS_VI[st.stage] || st.stage || 'Đang xử lý';
-        const etaTxt =
-          typeof st.estimated_remaining_sec === 'number' && st.estimated_remaining_sec > 0
-            ? ` • ~${Math.ceil(st.estimated_remaining_sec)}s`
-            : '';
-        setOptProgress({
-          stage: `${stageVi} (${st.completed}/${st.total}): ${st.current_file || ''}${etaTxt}`,
-          percent: Math.round(st.percent || 0),
-        });
         if (st.status === 'done' || st.status === 'completed' || st.status === 'cancelled' || st.status === 'failed') {
           if (Array.isArray(st.results)) {
             for (const rep of st.results) {
@@ -424,16 +461,17 @@ export const AdjustPanel: React.FC = () => {
           }
           showToast(
             st.status === 'cancelled'
-              ? `Đã hủy AI Auto-Develop (${st.completed}/${st.total} ảnh hoàn tất).`
+              ? `Đã hủy tự động cân chỉnh (${st.completed}/${st.total} ảnh hoàn tất).`
               : matchReference
-              ? `[${deepSettings.qualityMode.toUpperCase()}] Đã khớp màu cho ${st.completed}/${st.total} ảnh (${st.elapsed_sec}s)!`
-              : `[${deepSettings.qualityMode.toUpperCase()}] Hoàn tất ${st.completed}/${st.total} ảnh (${st.elapsed_sec}s)!`
+              ? `Đã khớp sáng và màu cho ${st.completed}/${st.total} ảnh (${st.elapsed_sec}s).`
+              : `Hoàn tất tự động cân chỉnh ${st.completed}/${st.total} ảnh (${st.elapsed_sec}s).`,
+            st.status === 'cancelled' ? 'warning' : 'success'
           );
           break;
         }
       }
     } catch (err: any) {
-      showToast(`Lỗi tối ưu hàng loạt: ${err.message || err}`);
+      showToast(`Lỗi cân chỉnh hàng loạt: ${err.message || err}`, 'error');
     } finally {
       setAnalyzingBatch(null);
       setOptProgress(null);
@@ -629,7 +667,7 @@ export const AdjustPanel: React.FC = () => {
             }`}
             title="Chỉnh sửa nhanh ánh sáng, cân bằng trắng, màu sắc và độ nét cơ bản"
           >
-            <Sliders className={`w-3 h-3 shrink-0 ${mainTab === 'basic' ? 'text-white' : 'text-[#60A5FA]'}`} />
+            <SlidersHorizontal className={`w-3 h-3 shrink-0 ${mainTab === 'basic' ? 'text-white' : 'text-[#60A5FA]'}`} />
             Cơ bản
           </button>
           <button
@@ -641,9 +679,9 @@ export const AdjustPanel: React.FC = () => {
                 ? 'bg-[var(--accent)] text-white font-bold shadow-sm'
                 : 'text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-[#1E2530]'
             }`}
-            title="Chỉnh sửa chuyên sâu: Bộ trộn màu HSL, Đường cong, Phân màu, 3D LUT, Chi tiết"
+            title="Chỉnh sửa chuyên sâu: Bộ trộn màu, Đường cong ánh sáng, Phân màu, Chi tiết, Bộ màu 3D"
           >
-            <SlidersHorizontal className={`w-3 h-3 shrink-0 ${mainTab === 'advanced' ? 'text-white' : 'text-indigo-400'}`} />
+            <Palette className={`w-3 h-3 shrink-0 ${mainTab === 'advanced' ? 'text-white' : 'text-[#60A5FA]'}`} />
             Nâng cao
           </button>
           <button
@@ -652,23 +690,23 @@ export const AdjustPanel: React.FC = () => {
             onClick={() => setMainTab('ai')}
             className={`mg-btn py-1.5 rounded-lg flex items-center justify-center gap-1 whitespace-nowrap ${
               mainTab === 'ai'
-                ? 'bg-violet-600 text-white font-bold shadow-sm'
+                ? 'bg-[#06B6D4] text-white font-bold shadow-sm'
                 : 'text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-[#1E2530]'
             }`}
-            title="Tự động cân chỉnh AI, làm đẹp chân dung và khử nhiễu cục bộ"
+            title="Tự động cân chỉnh ánh sáng, màu sắc, làm đẹp chân dung và khử nhiễu"
           >
-            <Sparkles className={`w-3 h-3 shrink-0 ${mainTab === 'ai' ? 'text-white' : 'text-violet-400'}`} />
-            AI
+            <WandSparkles className={`w-3 h-3 shrink-0 ${mainTab === 'ai' ? 'text-white' : 'text-[#06B6D4]'}`} />
+            Tự động
           </button>
         </div>
 
         <div className="flex items-center justify-between gap-2 px-0.5">
           <span className="text-[10.5px] font-medium text-[#9CA3AF] truncate whitespace-nowrap">
             {mainTab === 'basic'
-              ? 'Chỉnh sửa cơ bản • WebGL2'
+              ? 'Chỉnh sửa cơ bản'
               : mainTab === 'advanced'
-              ? 'Chỉnh sửa chuyên sâu • GPU'
-              : 'AI cục bộ • DirectX 12'}
+              ? 'Chỉnh sửa nâng cao'
+              : 'Cân chỉnh tự động & Làm đẹp'}
           </span>
           <div className="flex items-center gap-1 shrink-0">
             {mainTab !== 'ai' && (
@@ -683,7 +721,7 @@ export const AdjustPanel: React.FC = () => {
                 title="Cắt tỉ lệ khung hình và xoay ảnh (Phím C)"
               >
                 <Crop className="w-3 h-3 shrink-0" />
-                Cắt
+                Cắt ảnh
               </button>
             )}
             <button
@@ -767,7 +805,7 @@ export const AdjustPanel: React.FC = () => {
                     </div>
                     <ColorGradientSlider
                       label="Phơi sáng"
-                      tooltip="Điều chỉnh độ sáng tổng thể của ảnh (Exposure)"
+                      tooltip="Thay đổi độ sáng tổng thể của toàn bộ bức ảnh. Kéo sang phải làm ảnh sáng hơn, sang trái làm tối lại. Dùng khi ảnh chụp bị thiếu sáng hoặc quá chói."
                       value={xmp.exposure}
                       min={-3}
                       max={3}
@@ -780,7 +818,7 @@ export const AdjustPanel: React.FC = () => {
                     />
                     <ColorGradientSlider
                       label="Tương phản"
-                      tooltip="Tăng hoặc giảm độ chênh lệch giữa vùng sáng và vùng tối (Contrast)"
+                      tooltip="Thay đổi độ chênh lệch giữa vùng sáng và vùng tối. Tăng giúp ảnh rõ khối và sắc nét hơn; giảm giúp ảnh dịu nhẹ. Dùng khi ảnh bị nhạt, thiếu chiều sâu."
                       value={xmp.contrast}
                       min={-100}
                       max={100}
@@ -791,7 +829,7 @@ export const AdjustPanel: React.FC = () => {
                     />
                     <ColorGradientSlider
                       label="Vùng sáng"
-                      tooltip="Cứu chi tiết bầu trời hoặc vùng bị cháy sáng (Highlights)"
+                      tooltip="Điều chỉnh riêng các vùng sáng mạnh như bầu trời, đèn hoặc áo trắng. Kéo giảm giúp lấy lại chi tiết bị lóa. Dùng khi vùng sáng quá gắt nhưng phần còn lại vẫn vừa đủ."
                       value={xmp.highlights}
                       min={-100}
                       max={100}
@@ -802,7 +840,7 @@ export const AdjustPanel: React.FC = () => {
                     />
                     <ColorGradientSlider
                       label="Vùng tối"
-                      tooltip="Kéo sáng vùng bị tối hoặc ngược sáng mà không làm cháy nền (Shadows)"
+                      tooltip="Điều chỉnh riêng phần bóng tối trong ảnh. Kéo tăng giúp nhìn rõ khuôn mặt hoặc chi tiết bị tối mà không làm cháy nền sáng. Dùng cho ảnh ngược sáng hoặc trong nhà."
                       value={xmp.shadows}
                       min={-100}
                       max={100}
@@ -813,7 +851,7 @@ export const AdjustPanel: React.FC = () => {
                     />
                     <ColorGradientSlider
                       label="Điểm trắng"
-                      tooltip="Kiểm soát điểm sáng nhất trong ảnh (Whites)"
+                      tooltip="Thay đổi điểm sáng nhất trong ảnh. Tăng giúp ảnh trong và rực rỡ hơn; giảm tránh bị cháy trắng. Dùng để hoàn thiện độ trong sau khi chỉnh Phơi sáng."
                       value={xmp.whites}
                       min={-100}
                       max={100}
@@ -824,7 +862,7 @@ export const AdjustPanel: React.FC = () => {
                     />
                     <ColorGradientSlider
                       label="Điểm đen"
-                      tooltip="Kiểm soát độ sâu của vùng đen nhất trong ảnh (Blacks)"
+                      tooltip="Thay đổi độ sâu của vùng đen nhất trong ảnh. Giảm giúp ảnh sâu và bớt mờ đục; tăng tạo cảm giác mềm kiểu phim. Dùng khi ảnh có cảm giác bị xám mờ."
                       value={xmp.blacks}
                       min={-100}
                       max={100}
@@ -851,7 +889,7 @@ export const AdjustPanel: React.FC = () => {
                   <div className="p-3 space-y-2 bg-[#161B22]">
                     <ColorGradientSlider
                       label="Nhiệt độ màu"
-                      tooltip="Chỉnh ảnh ngả xanh mát hoặc vàng ấm (Temperature)"
+                      tooltip="Thay đổi độ ấm hoặc lạnh của ánh sáng. Kéo sang phải làm ảnh vàng ấm hơn, sang trái làm xanh mát hơn. Dùng khi ảnh bị ám vàng đèn hoặc ám xanh lạnh."
                       value={xmp.temp}
                       min={-100}
                       max={100}
@@ -862,7 +900,7 @@ export const AdjustPanel: React.FC = () => {
                     />
                     <ColorGradientSlider
                       label="Sắc thái"
-                      tooltip="Khử ám xanh lá hoặc ám hồng tím (Tint)"
+                      tooltip="Cân chỉnh giữa sắc xanh lá và hồng. Kéo nhẹ giúp khử ám xanh đèn huỳnh quang hoặc ám hồng trên da. Dùng khi màu da hoặc tường trắng bị lệch tông xanh/hồng."
                       value={xmp.tint}
                       min={-100}
                       max={100}
@@ -876,21 +914,21 @@ export const AdjustPanel: React.FC = () => {
               </section>
             )}
 
-            {/* 3. MÀU CƠ BẢN */}
-            {matchesTool('màu sắc cơ bản preset độ rực vibrance bão hòa saturation đen trắng bw') && (
+            {/* 3. MÀU SẮC */}
+            {matchesTool('màu sắc cơ bản bộ màu preset độ rực vibrance bão hòa saturation đen trắng bw') && (
               <section ref={(el) => { sectionRefs.current.color = el; }}>
                 <AccordionHeader
                   id="color"
-                  title="Màu cơ bản"
-                  icon={<Sparkles className="w-3.5 h-3.5 text-pink-400" />}
+                  title="Màu sắc"
+                  icon={<Palette className="w-3.5 h-3.5 text-[#06B6D4]" />}
                   badge={edit.preset_name ? edit.preset_name.slice(0, 14) : undefined}
                   modified={sectionModified.color}
                 />
                 {openSections.color && (
                   <div className="p-3 space-y-2.5 bg-[#161B22]">
                     <SliderRow
-                      label="Cường độ Preset"
-                      tooltip="Điều chỉnh mức độ mạnh nhẹ của Preset đang áp dụng"
+                      label="Cường độ bộ màu"
+                      tooltip="Thay đổi mức độ đậm nhạt của bộ màu đang áp dụng. Kéo giảm giúp giữ lại nhiều màu gốc hơn. Dùng khi bộ màu bạn chọn hơi quá mạnh so với ảnh."
                       value={edit.adjust.preset_amount}
                       defaultValue={100}
                       min={0}
@@ -901,7 +939,7 @@ export const AdjustPanel: React.FC = () => {
                     />
                     <ColorGradientSlider
                       label="Độ rực màu"
-                      tooltip="Tăng màu thông minh, bảo vệ tông da tự nhiên (Vibrance)"
+                      tooltip="Tăng độ tươi cho các màu còn nhạt mà vẫn bảo vệ tông da tự nhiên. Tạo cảm giác ảnh tươi tắn không bị gắt. Dùng thay cho Độ bão hòa khi chỉnh ảnh có người."
                       value={xmp.vibrance}
                       min={-100}
                       max={100}
@@ -911,7 +949,7 @@ export const AdjustPanel: React.FC = () => {
                     />
                     <ColorGradientSlider
                       label="Độ bão hòa"
-                      tooltip="Tăng hoặc giảm độ đậm của tất cả màu sắc (Saturation)"
+                      tooltip="Tăng hoặc giảm độ đậm của tất cả mọi màu trong ảnh cùng lúc. Kéo quá cao dễ làm màu da bị cam gắt. Dùng nhẹ tay để điều chỉnh độ đậm tổng thể."
                       value={xmp.saturation}
                       min={-100}
                       max={100}
@@ -926,9 +964,9 @@ export const AdjustPanel: React.FC = () => {
                           ? 'bg-[#F3F4F6] text-[#0D1117] border-[#F3F4F6]'
                           : 'bg-[#1E2530] text-[#D1D5DB] border-[#262E3D] hover:bg-[#262F3D]'
                       }`}
-                      title="Chuyển ảnh sang phong cách Đen trắng nghệ thuật (B&W)"
+                      title="Chuyển ảnh sang phong cách Đen trắng nghệ thuật"
                     >
-                      Ảnh Đen trắng (B&amp;W)
+                      Ảnh Đen trắng
                     </button>
                   </div>
                 )}
@@ -941,14 +979,14 @@ export const AdjustPanel: React.FC = () => {
                 <AccordionHeader
                   id="sharpBasic"
                   title="Độ nét"
-                  icon={<Wand2 className="w-3.5 h-3.5 text-emerald-400" />}
+                  icon={<Focus className="w-3.5 h-3.5 text-emerald-400" />}
                   modified={sectionModified.sharpBasic}
                 />
                 {openSections.sharpBasic && (
                   <div className="p-3 space-y-2 bg-[#161B22]">
                     <SliderRow
-                      label="Độ sắc nét"
-                      tooltip="Tăng độ rõ cạnh và chi tiết bề mặt (Sharpening)"
+                      label="Độ nét"
+                      tooltip="Tăng độ rõ của các đường viền và chi tiết nhỏ. Kéo vừa phải giúp ảnh sắc sảo hơn; kéo quá cao sẽ gây gai hạt. Dùng nhẹ cho ảnh hơi mềm nét."
                       value={xmp.sharpness}
                       min={0}
                       max={150}
@@ -999,8 +1037,8 @@ export const AdjustPanel: React.FC = () => {
                   ['curve', 'Đường cong'],
                   ['grading', 'Phân màu'],
                   ['detail', 'Chi tiết'],
-                  ['lut', '3D LUT'],
-                  ['calibration', 'Camera'],
+                  ['lut', 'Bộ màu 3D'],
+                  ['calibration', 'Màu máy ảnh'],
                 ] as Array<[DevelopSectionKey, string]>
               ).map(([key, label]) => (
                 <button
@@ -1022,13 +1060,13 @@ export const AdjustPanel: React.FC = () => {
           </div>
 
           <div className="divide-y divide-[#262E3D]">
-            {/* 1. BỘ TRỘN MÀU (HSL 8 KÊNH) */}
-            {matchesTool('bộ trộn màu hsl hue saturation luminance đỏ cam vàng xanh tím hồng') && (
+            {/* 1. BỘ TRỘN MÀU (ĐIỀU CHỈNH MÀU 8 KÊNH) */}
+            {matchesTool('bộ trộn màu điều chỉnh màu hsl sắc độ độ đậm màu độ sáng màu đỏ cam vàng xanh tím hồng') && (
             <section ref={(el) => { sectionRefs.current.hsl = el; }}>
               <AccordionHeader
                 id="hsl"
-                title="Bộ trộn màu (HSL)"
-                icon={<Palette className="w-3.5 h-3.5 text-pink-500" />}
+                title="Bộ trộn màu"
+                icon={<Palette className="w-3.5 h-3.5 text-[#3B82F6]" />}
                 modified={sectionModified.hsl}
               />
               {openSections.hsl && (
@@ -1037,8 +1075,8 @@ export const AdjustPanel: React.FC = () => {
                     {(
                       [
                         ['hsl_hue', 'Sắc độ'],
-                        ['hsl_sat', 'Bão hòa'],
-                        ['hsl_lum', 'Độ sáng'],
+                        ['hsl_sat', 'Độ đậm màu'],
+                        ['hsl_lum', 'Độ sáng màu'],
                         ['all', 'Tất cả'],
                       ] as const
                     ).map(([k, lbl]) => (
@@ -1060,9 +1098,9 @@ export const AdjustPanel: React.FC = () => {
                     <div className="space-y-3">
                       {(
                         [
-                          ['hsl_hue', 'Sắc độ (Hue)'],
-                          ['hsl_sat', 'Bão hòa (Saturation)'],
-                          ['hsl_lum', 'Độ sáng (Luminance)'],
+                          ['hsl_hue', 'Sắc độ'],
+                          ['hsl_sat', 'Độ đậm màu'],
+                          ['hsl_lum', 'Độ sáng màu'],
                         ] as const
                       ).map(([propKey, groupTitle]) => (
                         <div key={propKey} className="space-y-2 pt-1.5 first:pt-0 border-t first:border-t-0 border-[#262E3D]">
@@ -1115,25 +1153,25 @@ export const AdjustPanel: React.FC = () => {
             </section>
             )}
 
-            {/* 2. ĐƯỜNG CONG (TONE CURVE) */}
-            {matchesTool('đường cong tone curve highlights lights darks shadows') && (
+            {/* 2. ĐƯỜNG CONG ÁNH SÁNG */}
+            {matchesTool('đường cong ánh sáng tone curve vùng sáng vùng tối') && (
             <section ref={(el) => { sectionRefs.current.curve = el; }}>
               <AccordionHeader
                 id="curve"
-                title="Đường cong (Tone Curve)"
-                icon={<TrendingUp className="w-3.5 h-3.5 text-[#2563EB]" />}
+                title="Đường cong ánh sáng"
+                icon={<TrendingUp className="w-3.5 h-3.5 text-[#3B82F6]" />}
                 badge={xmp.tone_curve_rgb.length > 0 ? `${xmp.tone_curve_rgb.length} điểm` : undefined}
                 modified={sectionModified.curve}
               />
               {openSections.curve && (
                 <div className="p-3 space-y-2 bg-[#161B22]">
-                  <SliderRow label="Vùng sáng cao" tooltip="Parametric Highlights" value={xmp.parametric_highlights} min={-100} max={100} onChange={(v) => updateActiveXMP({ parametric_highlights: v })} onReset={() => updateActiveXMP({ parametric_highlights: 0 })} />
-                  <SliderRow label="Vùng sáng" tooltip="Parametric Lights" value={xmp.parametric_lights} min={-100} max={100} onChange={(v) => updateActiveXMP({ parametric_lights: v })} onReset={() => updateActiveXMP({ parametric_lights: 0 })} />
-                  <SliderRow label="Vùng tối trung" tooltip="Parametric Darks" value={xmp.parametric_darks} min={-100} max={100} onChange={(v) => updateActiveXMP({ parametric_darks: v })} onReset={() => updateActiveXMP({ parametric_darks: 0 })} />
-                  <SliderRow label="Vùng tối sâu" tooltip="Parametric Shadows" value={xmp.parametric_shadows} min={-100} max={100} onChange={(v) => updateActiveXMP({ parametric_shadows: v })} onReset={() => updateActiveXMP({ parametric_shadows: 0 })} />
+                  <SliderRow label="Vùng sáng cao" tooltip="Tinh chỉnh độ sáng của vùng rất sáng trên đường cong ánh sáng. Giúp làm dịu hoặc làm nổi phần sáng nhất. Dùng khi cần kiểm soát sáng mượt hơn." value={xmp.parametric_highlights} min={-100} max={100} onChange={(v) => updateActiveXMP({ parametric_highlights: v })} onReset={() => updateActiveXMP({ parametric_highlights: 0 })} />
+                  <SliderRow label="Vùng sáng" tooltip="Tinh chỉnh vùng sáng trung bình như da mặt hoặc tường sáng. Tăng làm ảnh thoáng và trong hơn. Dùng để làm nổi chủ thể." value={xmp.parametric_lights} min={-100} max={100} onChange={(v) => updateActiveXMP({ parametric_lights: v })} onReset={() => updateActiveXMP({ parametric_lights: 0 })} />
+                  <SliderRow label="Vùng tối trung" tooltip="Tinh chỉnh vùng tối trung bình của ảnh. Giảm giúp tăng chiều sâu và độ tương phản. Dùng khi ảnh trông hơi phẳng." value={xmp.parametric_darks} min={-100} max={100} onChange={(v) => updateActiveXMP({ parametric_darks: v })} onReset={() => updateActiveXMP({ parametric_darks: 0 })} />
+                  <SliderRow label="Vùng tối sâu" tooltip="Tinh chỉnh vùng tối sâu nhất trong ảnh. Kéo tăng giúp mở chi tiết vùng tối, kéo giảm giúp nền tối sâu hơn. Dùng cho ảnh tối hoặc ngược sáng." value={xmp.parametric_shadows} min={-100} max={100} onChange={(v) => updateActiveXMP({ parametric_shadows: v })} onReset={() => updateActiveXMP({ parametric_shadows: 0 })} />
                   {(xmp.tone_curve_rgb.length > 0 || xmp.tone_curve_red.length > 0 || xmp.tone_curve_blue.length > 0) && (
                     <div className="pt-1 flex items-center justify-between text-[10.5px] text-[#6B7280]">
-                      <span>Đang áp đường cong RGB từ file .xmp</span>
+                      <span>Đang áp đường cong từ bộ màu (.xmp)</span>
                       <button
                         onClick={() => updateActiveXMP({ tone_curve_rgb: [], tone_curve_red: [], tone_curve_green: [], tone_curve_blue: [] })}
                         className="text-red-400 hover:underline font-medium"
@@ -1147,74 +1185,74 @@ export const AdjustPanel: React.FC = () => {
             </section>
             )}
 
-            {/* 3. PHÂN MÀU (COLOR GRADING) */}
-            {matchesTool('phân màu color grading shadows highlights midtones balance') && (
+            {/* 3. PHÂN MÀU */}
+            {matchesTool('phân màu color grading vùng tối vùng sáng trung tính cân bằng') && (
             <section ref={(el) => { sectionRefs.current.grading = el; }}>
               <AccordionHeader
                 id="grading"
-                title="Phân màu (Color Grading)"
-                icon={<Sparkles className="w-3.5 h-3.5 text-indigo-400" />}
+                title="Phân màu"
+                icon={<Palette className="w-3.5 h-3.5 text-[#06B6D4]" />}
                 modified={sectionModified.grading}
               />
               {openSections.grading && (
                 <div className="p-3 space-y-2 bg-[#161B22]">
                   <div className="flex items-center justify-between text-[10.5px] font-bold text-[#9CA3AF] uppercase">
-                    <span>Vùng tối (Shadows)</span>
+                    <span>Vùng tối</span>
                     <span className="w-4 h-4 rounded-full border border-white/15" style={{ backgroundColor: shadowSwatch }} />
                   </div>
-                  <ColorGradientSlider label="Màu vùng tối" value={xmp.split_shadow_hue} min={0} max={360} suffix="°" gradient={HUE_SPECTRUM_GRADIENT.gradient} showCenterTick={false} onChange={(v) => updateActiveXMP({ split_shadow_hue: v })} onReset={() => updateActiveXMP({ split_shadow_hue: 0 })} />
-                  <SliderRow label="Độ đậm vùng tối" value={xmp.split_shadow_sat} min={0} max={100} onChange={(v) => updateActiveXMP({ split_shadow_sat: v })} onReset={() => updateActiveXMP({ split_shadow_sat: 0 })} />
+                  <ColorGradientSlider label="Màu vùng tối" tooltip="Chọn tông màu phủ nhẹ lên vùng tối của ảnh. Tạo không khí điện ảnh hoặc mát mẻ. Dùng kết hợp với Độ đậm vùng tối." value={xmp.split_shadow_hue} min={0} max={360} suffix="°" gradient={HUE_SPECTRUM_GRADIENT.gradient} showCenterTick={false} onChange={(v) => updateActiveXMP({ split_shadow_hue: v })} onReset={() => updateActiveXMP({ split_shadow_hue: 0 })} />
+                  <SliderRow label="Độ đậm vùng tối" tooltip="Điều chỉnh mức độ rõ của màu vùng tối. Kéo nhẹ (10–25) để giữ vẻ tự nhiên." value={xmp.split_shadow_sat} min={0} max={100} onChange={(v) => updateActiveXMP({ split_shadow_sat: v })} onReset={() => updateActiveXMP({ split_shadow_sat: 0 })} />
 
                   <div className="flex items-center justify-between text-[10.5px] font-bold text-[#9CA3AF] uppercase pt-1">
-                    <span>Vùng sáng (Highlights)</span>
+                    <span>Vùng sáng</span>
                     <span className="w-4 h-4 rounded-full border border-white/15" style={{ backgroundColor: highlightSwatch }} />
                   </div>
-                  <ColorGradientSlider label="Màu vùng sáng" value={xmp.split_highlight_hue} min={0} max={360} suffix="°" gradient={HUE_SPECTRUM_GRADIENT.gradient} showCenterTick={false} onChange={(v) => updateActiveXMP({ split_highlight_hue: v })} onReset={() => updateActiveXMP({ split_highlight_hue: 0 })} />
-                  <SliderRow label="Độ đậm vùng sáng" value={xmp.split_highlight_sat} min={0} max={100} onChange={(v) => updateActiveXMP({ split_highlight_sat: v })} onReset={() => updateActiveXMP({ split_highlight_sat: 0 })} />
+                  <ColorGradientSlider label="Màu vùng sáng" tooltip="Chọn tông màu phủ nhẹ lên vùng sáng của ảnh. Tạo cảm giác nắng ấm hoặc trong mát." value={xmp.split_highlight_hue} min={0} max={360} suffix="°" gradient={HUE_SPECTRUM_GRADIENT.gradient} showCenterTick={false} onChange={(v) => updateActiveXMP({ split_highlight_hue: v })} onReset={() => updateActiveXMP({ split_highlight_hue: 0 })} />
+                  <SliderRow label="Độ đậm vùng sáng" tooltip="Điều chỉnh mức độ rõ của màu vùng sáng." value={xmp.split_highlight_sat} min={0} max={100} onChange={(v) => updateActiveXMP({ split_highlight_sat: v })} onReset={() => updateActiveXMP({ split_highlight_sat: 0 })} />
 
                   <div className="flex items-center justify-between text-[10.5px] font-bold text-[#9CA3AF] uppercase pt-1">
-                    <span>Trung tính (Midtones)</span>
+                    <span>Vùng trung tính</span>
                     <span className="w-4 h-4 rounded-full border border-white/15" style={{ backgroundColor: midtoneSwatch }} />
                   </div>
-                  <ColorGradientSlider label="Màu trung tính" value={xmp.cg_midtone_hue} min={0} max={360} suffix="°" gradient={HUE_SPECTRUM_GRADIENT.gradient} showCenterTick={false} onChange={(v) => updateActiveXMP({ cg_midtone_hue: v })} onReset={() => updateActiveXMP({ cg_midtone_hue: 0 })} />
-                  <SliderRow label="Độ đậm trung tính" value={xmp.cg_midtone_sat} min={0} max={100} onChange={(v) => updateActiveXMP({ cg_midtone_sat: v })} onReset={() => updateActiveXMP({ cg_midtone_sat: 0 })} />
-                  <SliderRow label="Cân bằng sáng/tối" value={xmp.split_balance} min={-100} max={100} onChange={(v) => updateActiveXMP({ split_balance: v })} onReset={() => updateActiveXMP({ split_balance: 0 })} />
+                  <ColorGradientSlider label="Màu trung tính" tooltip="Chọn tông màu phủ lên vùng sáng vừa của ảnh." value={xmp.cg_midtone_hue} min={0} max={360} suffix="°" gradient={HUE_SPECTRUM_GRADIENT.gradient} showCenterTick={false} onChange={(v) => updateActiveXMP({ cg_midtone_hue: v })} onReset={() => updateActiveXMP({ cg_midtone_hue: 0 })} />
+                  <SliderRow label="Độ đậm trung tính" tooltip="Điều chỉnh mức độ rõ của màu vùng trung tính." value={xmp.cg_midtone_sat} min={0} max={100} onChange={(v) => updateActiveXMP({ cg_midtone_sat: v })} onReset={() => updateActiveXMP({ cg_midtone_sat: 0 })} />
+                  <SliderRow label="Cân bằng sáng/tối" tooltip="Điều chỉnh ưu tiên màu vùng tối hay vùng sáng nổi trội hơn." value={xmp.split_balance} min={-100} max={100} onChange={(v) => updateActiveXMP({ split_balance: v })} onReset={() => updateActiveXMP({ split_balance: 0 })} />
                 </div>
               )}
             </section>
             )}
 
-            {/* 4. CHI TIẾT VÀ ĐỘ NÉT (PRESENCE + SHARPEN + VIGNETTE) */}
-            {matchesTool('chi tiết và độ nét detail kết cấu texture độ trong clarity khử sương mù dehaze độ nét sharpness mặt nạ biên masking tối 4 góc vignette') && (
+            {/* 4. CHI TIẾT */}
+            {matchesTool('chi tiết độ nét detail kết cấu texture độ trong clarity khử sương mù dehaze độ nét sharpness mặt nạ biên masking tối 4 góc vignette') && (
             <section ref={(el) => { sectionRefs.current.detail = el; }}>
               <AccordionHeader
                 id="detail"
-                title="Chi tiết và độ nét"
-                icon={<Wand2 className="w-3.5 h-3.5 text-sky-400" />}
+                title="Chi tiết"
+                icon={<Focus className="w-3.5 h-3.5 text-sky-400" />}
                 modified={sectionModified.detail}
               />
               {openSections.detail && (
                 <div className="p-3 space-y-2 bg-[#161B22]">
-                  <ColorGradientSlider label="Kết cấu (Texture)" tooltip="Làm nổi hoặc dịu chi tiết bề mặt trung bình mà không ảnh hưởng khối lớn" value={xmp.texture} min={-100} max={100} gradient={PRESENCE_GRADIENTS.texture.gradient} onChange={(v) => updateActiveXMP({ texture: v })} onReset={() => updateActiveXMP({ texture: 0 })} />
-                  <ColorGradientSlider label="Độ trong (Clarity)" tooltip="Tăng độ nổi khối và tương phản vùng trung tính" value={xmp.clarity} min={-100} max={100} gradient={PRESENCE_GRADIENTS.clarity.gradient} onChange={(v) => updateActiveXMP({ clarity: v })} onReset={() => updateActiveXMP({ clarity: 0 })} />
-                  <ColorGradientSlider label="Khử sương mù (Dehaze)" tooltip="Loại bỏ lớp mù mờ cho ảnh chụp ngoại cảnh hoặc ngược sáng" value={xmp.dehaze} min={-100} max={100} gradient={PRESENCE_GRADIENTS.dehaze.gradient} onChange={(v) => updateActiveXMP({ dehaze: v })} onReset={() => updateActiveXMP({ dehaze: 0 })} />
+                  <ColorGradientSlider label="Kết cấu" tooltip="Thay đổi độ rõ của chi tiết bề mặt nhỏ như vải, tóc, lá cây. Tăng làm rõ bề mặt; giảm làm mịn dịu da. Dùng nhẹ khi muốn nổi chi tiết mà không làm gắt ảnh." value={xmp.texture} min={-100} max={100} gradient={PRESENCE_GRADIENTS.texture.gradient} onChange={(v) => updateActiveXMP({ texture: v })} onReset={() => updateActiveXMP({ texture: 0 })} />
+                  <ColorGradientSlider label="Độ trong" tooltip="Tăng độ nổi khối và độ sắc cạnh ở vùng trung bình. Giúp ảnh phong cảnh hoặc kiến trúc sắc nét hơn; nên dùng nhẹ với chân dung." value={xmp.clarity} min={-100} max={100} gradient={PRESENCE_GRADIENTS.clarity.gradient} onChange={(v) => updateActiveXMP({ clarity: v })} onReset={() => updateActiveXMP({ clarity: 0 })} />
+                  <ColorGradientSlider label="Khử sương mù" tooltip="Giảm lớp mù mờ hoặc lóa sáng phủ trên ảnh. Tăng giúp ảnh sâu và trong trẻo hơn. Dùng khi chụp ngoại cảnh có sương hoặc bị lóa đèn." value={xmp.dehaze} min={-100} max={100} gradient={PRESENCE_GRADIENTS.dehaze.gradient} onChange={(v) => updateActiveXMP({ dehaze: v })} onReset={() => updateActiveXMP({ dehaze: 0 })} />
                   <div className="pt-1.5 border-t border-[#262E3D] space-y-2">
-                    <SliderRow label="Độ sắc nét" tooltip="Sharpening" value={xmp.sharpness} min={0} max={150} onChange={(v) => updateActiveXMP({ sharpness: v })} onReset={() => updateActiveXMP({ sharpness: 0 })} />
-                    <SliderRow label="Mặt nạ biên" tooltip="Chỉ làm nét ở đường viền, tránh làm nhiễu vùng da/nền mịn (Masking)" value={xmp.sharpen_edge_masking} min={0} max={100} onChange={(v) => updateActiveXMP({ sharpen_edge_masking: v })} onReset={() => updateActiveXMP({ sharpen_edge_masking: 0 })} />
-                    <SliderRow label="Tối 4 góc (Vignette)" tooltip="Tạo viền tối hoặc sáng nhẹ quanh 4 góc để tập trung vào chủ thể" value={xmp.vignette_amount} min={-100} max={100} onChange={(v) => updateActiveXMP({ vignette_amount: v })} onReset={() => updateActiveXMP({ vignette_amount: 0 })} />
+                    <SliderRow label="Độ nét" tooltip="Tăng độ sắc sảo của các đường viền chi tiết. Dùng vừa phải để tránh gai hạt." value={xmp.sharpness} min={0} max={150} onChange={(v) => updateActiveXMP({ sharpness: v })} onReset={() => updateActiveXMP({ sharpness: 0 })} />
+                    <SliderRow label="Mặt nạ biên" tooltip="Giới hạn làm nét chỉ ở đường viền chính, bỏ qua vùng da hoặc nền mịn. Kéo lên 50–70 khi chỉnh ảnh chân dung để da không bị sạn." value={xmp.sharpen_edge_masking} min={0} max={100} onChange={(v) => updateActiveXMP({ sharpen_edge_masking: v })} onReset={() => updateActiveXMP({ sharpen_edge_masking: 0 })} />
+                    <SliderRow label="Tối 4 góc" tooltip="Làm tối hoặc sáng nhẹ quanh 4 góc ảnh. Kéo âm giúp hướng ánh nhìn vào chủ thể ở trung tâm." value={xmp.vignette_amount} min={-100} max={100} onChange={(v) => updateActiveXMP({ vignette_amount: v })} onReset={() => updateActiveXMP({ vignette_amount: 0 })} />
                   </div>
                 </div>
               )}
             </section>
             )}
 
-            {/* 5. 3D LUT (.cube GPU) */}
-            {matchesTool('3d lut cube màu phim gpu') && (
+            {/* 5. BỘ MÀU 3D */}
+            {matchesTool('bộ màu 3d lut cube màu phim') && (
             <section ref={(el) => { sectionRefs.current.lut = el; }}>
               <AccordionHeader
                 id="lut"
-                title="3D LUT (.cube GPU)"
-                icon={<Box className="w-3.5 h-3.5 text-teal-400" />}
+                title="Bộ màu 3D"
+                icon={<Box className="w-3.5 h-3.5 text-[#06B6D4]" />}
                 badge={activeLutId ? `${lutStrength}%` : undefined}
                 modified={sectionModified.lut}
               />
@@ -1223,9 +1261,10 @@ export const AdjustPanel: React.FC = () => {
                   <button
                     onClick={() => lutInputRef.current?.click()}
                     className="mg-btn w-full py-1.5 px-2.5 rounded-lg border border-dashed border-[#3B82F6]/50 bg-[#1E3A5F]/35 hover:bg-[#1E3A5F]/60 text-[#93C5FD] text-[11px] font-semibold flex items-center justify-center gap-1.5"
+                    title="Nạp tệp bộ màu 3D định dạng .cube từ máy tính"
                   >
                     <Upload className="w-3.5 h-3.5" />
-                    Nạp file 3D LUT (.cube)
+                    Nạp tệp bộ màu 3D (.cube)
                   </button>
 
                   {customLUTs.length > 0 && (
@@ -1237,7 +1276,7 @@ export const AdjustPanel: React.FC = () => {
                             !activeLutId ? 'bg-[#3B82F6] text-white' : 'bg-[#1E2530] text-[#D1D5DB] hover:bg-[#262F3D]'
                           }`}
                         >
-                          Không dùng 3D LUT
+                          Không dùng bộ màu 3D
                         </button>
                         {customLUTs.map((lut) => (
                           <div
@@ -1258,7 +1297,7 @@ export const AdjustPanel: React.FC = () => {
                                 removeCustomLUT(lut.id);
                               }}
                               className="p-0.5 opacity-70 hover:opacity-100"
-                              title="Xóa LUT"
+                              title="Xóa bộ màu 3D"
                             >
                               <Trash2 className="w-3 h-3" />
                             </button>
@@ -1268,7 +1307,8 @@ export const AdjustPanel: React.FC = () => {
 
                       {activeLutId && (
                         <SliderRow
-                          label="Cường độ 3D LUT"
+                          label="Cường độ bộ màu 3D"
+                          tooltip="Điều chỉnh mức độ áp dụng của bộ màu 3D đang chọn."
                           value={lutStrength}
                           defaultValue={80}
                           min={0}
@@ -1285,24 +1325,24 @@ export const AdjustPanel: React.FC = () => {
             </section>
             )}
 
-            {/* 6. HIỆU CHỈNH CAMERA (CALIBRATION) */}
-            {matchesTool('hiệu chỉnh camera calibration shadow tint red green blue primary') && (
+            {/* 6. HIỆU CHỈNH MÀU MÁY ẢNH */}
+            {matchesTool('hiệu chỉnh màu máy ảnh camera calibration ám màu vùng tối đỏ xanh lá xanh dương') && (
             <section ref={(el) => { sectionRefs.current.calibration = el; }}>
               <AccordionHeader
                 id="calibration"
-                title="Hiệu chỉnh Camera"
+                title="Hiệu chỉnh màu máy ảnh"
                 icon={<Camera className="w-3.5 h-3.5 text-emerald-400" />}
                 modified={sectionModified.calibration}
               />
               {openSections.calibration && (
                 <div className="p-3 space-y-2 bg-[#161B22]">
-                  <SliderRow label="Ám màu vùng tối" tooltip="Shadow Tint" value={xmp.shadow_tint} min={-100} max={100} onChange={(v) => updateActiveXMP({ shadow_tint: v })} onReset={() => updateActiveXMP({ shadow_tint: 0 })} />
+                  <SliderRow label="Ám màu vùng tối" tooltip="Điều chỉnh sắc xanh lá hoặc hồng tím riêng ở vùng tối nhất của ảnh." value={xmp.shadow_tint} min={-100} max={100} onChange={(v) => updateActiveXMP({ shadow_tint: v })} onReset={() => updateActiveXMP({ shadow_tint: 0 })} />
                   <SliderRow label="Sắc độ kênh Đỏ" dotColor="#EF4444" value={xmp.cal_red_hue} min={-100} max={100} onChange={(v) => updateActiveXMP({ cal_red_hue: v })} onReset={() => updateActiveXMP({ cal_red_hue: 0 })} />
-                  <SliderRow label="Bão hòa kênh Đỏ" dotColor="#EF4444" value={xmp.cal_red_sat} min={-100} max={100} onChange={(v) => updateActiveXMP({ cal_red_sat: v })} onReset={() => updateActiveXMP({ cal_red_sat: 0 })} />
+                  <SliderRow label="Độ đậm kênh Đỏ" dotColor="#EF4444" value={xmp.cal_red_sat} min={-100} max={100} onChange={(v) => updateActiveXMP({ cal_red_sat: v })} onReset={() => updateActiveXMP({ cal_red_sat: 0 })} />
                   <SliderRow label="Sắc độ kênh Xanh lá" dotColor="#22C55E" value={xmp.cal_green_hue} min={-100} max={100} onChange={(v) => updateActiveXMP({ cal_green_hue: v })} onReset={() => updateActiveXMP({ cal_green_hue: 0 })} />
-                  <SliderRow label="Bão hòa kênh Xanh lá" dotColor="#22C55E" value={xmp.cal_green_sat} min={-100} max={100} onChange={(v) => updateActiveXMP({ cal_green_sat: v })} onReset={() => updateActiveXMP({ cal_green_sat: 0 })} />
+                  <SliderRow label="Độ đậm kênh Xanh lá" dotColor="#22C55E" value={xmp.cal_green_sat} min={-100} max={100} onChange={(v) => updateActiveXMP({ cal_green_sat: v })} onReset={() => updateActiveXMP({ cal_green_sat: 0 })} />
                   <SliderRow label="Sắc độ kênh Xanh dương" dotColor="#3B82F6" value={xmp.cal_blue_hue} min={-100} max={100} onChange={(v) => updateActiveXMP({ cal_blue_hue: v })} onReset={() => updateActiveXMP({ cal_blue_hue: 0 })} />
-                  <SliderRow label="Bão hòa kênh Xanh dương" dotColor="#3B82F6" value={xmp.cal_blue_sat} min={-100} max={100} onChange={(v) => updateActiveXMP({ cal_blue_sat: v })} onReset={() => updateActiveXMP({ cal_blue_sat: 0 })} />
+                  <SliderRow label="Độ đậm kênh Xanh dương" dotColor="#3B82F6" value={xmp.cal_blue_sat} min={-100} max={100} onChange={(v) => updateActiveXMP({ cal_blue_sat: v })} onReset={() => updateActiveXMP({ cal_blue_sat: 0 })} />
                 </div>
               )}
             </section>
@@ -1310,44 +1350,47 @@ export const AdjustPanel: React.FC = () => {
           </div>
         </div>
       ) : (
-        /* ================= TAB 3: AI (TỰ ĐỘNG CÂN CHỈNH, LÀM ĐẸP & KHỬ NHIỄU) ================= */
+        /* ================= TAB 3: TỰ ĐỘNG (CÂN CHỈNH ẢNH, NHẬN DIỆN KHUÔN MẶT, LÀM ĐẸP, PHỤC HỒI, KHỬ NHIỄU) ================= */
         <div
           ref={scrollAreaRef}
           className={`mg-panel-fade flex-1 overflow-y-auto p-3 space-y-3.5 ${
             disabled ? 'opacity-45 pointer-events-none' : ''
           }`}
         >
-          {/* Neural AI Auto-Develop Studio (BiSeNet Skin + Google MUSIQ + CLIP-IQA+ + Zero-DCE++) */}
-          <section className="p-3 rounded-xl bg-[#1A1F2E] border border-violet-500/30 space-y-2.5 shadow-sm">
+          {/* 1. Cân chỉnh ảnh tự động */}
+          <section className="p-3 rounded-xl bg-[#11222B] border border-[#06B6D4]/30 space-y-2.5 shadow-sm">
             <div className="flex items-start justify-between gap-2">
               <div className="space-y-0.5">
                 <div className="text-xs font-bold text-[#F3F4F6] flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-                  Tự động cân chỉnh AI
+                  <WandSparkles className="w-3.5 h-3.5 text-[#06B6D4] shrink-0" />
+                  Tự động cân chỉnh ảnh
                 </div>
                 <p className="text-[10.5px] text-[#9CA3AF] leading-snug">
-                  Tách da mặt thật bằng <b className="text-[#E5E7EB]">BiSeNet</b>, chấm điểm{' '}
-                  <b className="text-[#E5E7EB]">MUSIQ + CLIP-IQA+</b> &amp; tối ưu ánh sáng, màu sắc tự động.
+                  Phân tích ảnh, cân chỉnh ánh sáng, cân bằng màu sắc và giữ màu da tự nhiên.
                 </p>
               </div>
               {currentReport && (
                 <span
-                  className="px-1.5 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-bold shrink-0 shadow-sm"
-                  title="Độ tin cậy của phép tối ưu Neural AI"
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
+                    currentReport.preservedOriginal
+                      ? 'bg-[#1E2530] text-[#D1D5DB] border border-[#364152]'
+                      : 'bg-emerald-600 text-white'
+                  }`}
                 >
-                  {currentReport.confidence}% AI
+                  {currentReport.preservedOriginal ? 'Giữ ảnh gốc' : 'Đã cân chỉnh'}
                 </span>
               )}
             </div>
 
-            {/* Quality Mode Selector: Quick / Balanced / Deep AI */}
-            <div className="space-y-1.5">
+            {/* Mức xử lý: Nhanh / Cân bằng / Chuyên sâu */}
+            <div className="space-y-1">
+              <div className="text-[10px] font-semibold text-[#9CA3AF]">Mức xử lý</div>
               <div className="grid grid-cols-3 bg-[#0D1117] p-0.5 rounded-lg border border-[#262E3D] text-[10.5px] font-bold">
                 {(
                   [
-                    ['quick', 'Nhanh', 'Tối ưu nhanh bằng thuật toán phân tích ảnh cục bộ (dưới 0.5 giây)'],
-                    ['balanced', 'Cân bằng', 'Kết hợp chấm điểm AI và tinh chỉnh ánh sáng, màu da hài hòa'],
-                    ['deep', 'AI chuyên sâu', 'Thử nhiều phương án và tinh chỉnh đa vòng cho chất lượng cao nhất'],
+                    ['quick', 'Nhanh', 'Phân tích và cân chỉnh tức thì cho xem nhanh hoặc album lớn'],
+                    ['balanced', 'Cân bằng', 'Kết hợp đánh giá chất lượng và cân chỉnh ánh sáng, màu da hài hòa'],
+                    ['deep', 'Chuyên sâu', 'Thử nhiều phương án và tinh chỉnh nhiều bước để đạt chất lượng cao nhất'],
                   ] as Array<[AutoDevelopQualityMode, string, string]>
                 ).map(([qm, qLabel, qTip]) => (
                   <button
@@ -1357,9 +1400,7 @@ export const AdjustPanel: React.FC = () => {
                     title={qTip}
                     className={`mg-btn py-1 rounded-md whitespace-nowrap ${
                       deepSettings.qualityMode === qm
-                        ? qm === 'deep'
-                          ? 'bg-indigo-600 text-white shadow-sm'
-                          : 'bg-violet-600 text-white shadow-sm'
+                        ? 'bg-[#06B6D4] text-[#04232B] shadow-sm'
                         : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
                     }`}
                   >
@@ -1367,201 +1408,75 @@ export const AdjustPanel: React.FC = () => {
                   </button>
                 ))}
               </div>
+            </div>
 
-              {deepSettings.qualityMode === 'deep' && (
-                <div className="p-2.5 rounded-lg bg-[#0D1117] border border-indigo-500/30 space-y-2 text-[10.5px]">
-                  <div className="space-y-1">
-                    <label htmlFor="deep-ai-preset-select" className="font-semibold text-[#E5E7EB] block">
-                      Preset ưu tiên chất lượng
-                    </label>
-                    <select
-                      id="deep-ai-preset-select"
-                      name="deep-ai-preset-select"
-                      value={deepSettings.deepPreset}
-                      onChange={(e) =>
-                        setDeepSettings((s) => ({
-                          ...s,
-                          deepPreset: e.target.value as DeepAIPresetId,
-                        }))
-                      }
-                      className="w-full px-2 py-1 bg-[#161B22] border border-[#262E3D] rounded-md text-[10.5px] text-[#F3F4F6]"
-                    >
-                      {(Object.keys(DEEP_AI_PRESET_META) as DeepAIPresetId[]).map((pid) => (
-                        <option key={pid} value={pid}>
-                          {DEEP_AI_PRESET_META[pid].label}
-                        </option>
-                      ))}
-                    </select>
-                    <p className="text-[10px] text-[#9CA3AF] leading-snug">
-                      {DEEP_AI_PRESET_META[deepSettings.deepPreset].description}
-                    </p>
-                  </div>
-
+            {/* Phong cách chỉnh */}
+            <div className="space-y-1">
+              <div className="text-[10px] font-semibold text-[#9CA3AF]">Phong cách chỉnh</div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    ['natural', 'Tự nhiên', 'Cân chỉnh hài hòa, giữ đúng màu thực tế của bức ảnh'],
+                    ['bright_clear', 'Sáng rõ', 'Tăng độ trong trẻo, sáng khuôn mặt và rõ chi tiết'],
+                    ['warm', 'Ấm áp', 'Giữ và nhấn nhẹ sắc ấm dịu mắt cho ảnh trong nhà hoặc nắng chiều'],
+                    ['cinematic', 'Điện ảnh', 'Tăng chiều sâu tương phản và phân màu nhẹ theo phong cách phim'],
+                    ['preserve_original', 'Giữ màu gốc', 'Chỉ cân ánh sáng nhẹ nhàng, giữ nguyên màu sắc và không khí gốc'],
+                  ] as Array<[AutoDevelopStyle, string, string]>
+                ).map(([sKey, sLabel, sTip]) => (
                   <button
-                    type="button"
-                    onClick={() => setShowDeepAdvanced((v) => !v)}
-                    className="w-full flex items-center justify-between text-[10.5px] font-semibold text-indigo-400 hover:text-indigo-300 pt-0.5"
+                    key={sKey}
+                    disabled={analyzingSingle || analyzingBatch !== null}
+                    onClick={() => handleSelectEditStyle(sKey)}
+                    title={sTip}
+                    className={`py-1 px-1.5 rounded-md text-[10.5px] font-semibold transition-all border ${
+                      editStyle === sKey
+                        ? 'bg-[#06B6D4] text-[#04232B] border-[#06B6D4] shadow-sm'
+                        : 'bg-[#0D1117] text-[#D1D5DB] border-[#262E3D] hover:bg-[#1E2530]'
+                    }`}
                   >
-                    <span>Cài đặt nâng cao Deep AI</span>
-                    {showDeepAdvanced ? (
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    ) : (
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    )}
+                    {sLabel}
                   </button>
-
-                  {showDeepAdvanced && (
-                    <div className="space-y-1.5 pt-1 border-t border-[#262E3D]">
-                      <SliderRow
-                        label="Số phương án (Candidates)"
-                        value={deepSettings.maxCandidates}
-                        min={4}
-                        max={16}
-                        onChange={(v) => setDeepSettings((s) => ({ ...s, maxCandidates: v }))}
-                        onReset={() => setDeepSettings((s) => ({ ...s, maxCandidates: 10 }))}
-                      />
-                      <SliderRow
-                        label="Số vòng tinh chỉnh"
-                        value={deepSettings.refinementRounds}
-                        min={0}
-                        max={4}
-                        onChange={(v) => setDeepSettings((s) => ({ ...s, refinementRounds: v }))}
-                        onReset={() => setDeepSettings((s) => ({ ...s, refinementRounds: 2 }))}
-                      />
-                      <SliderRow
-                        label="Giới hạn thời gian suy luận"
-                        value={deepSettings.maxInferenceTime}
-                        min={5}
-                        max={60}
-                        suffix="s"
-                        onChange={(v) => setDeepSettings((s) => ({ ...s, maxInferenceTime: v }))}
-                        onReset={() => setDeepSettings((s) => ({ ...s, maxInferenceTime: 25 }))}
-                      />
-                      <SliderRow
-                        label="Số ảnh Deep đồng thời"
-                        value={deepSettings.maxConcurrentDeep}
-                        min={1}
-                        max={4}
-                        onChange={(v) => setDeepSettings((s) => ({ ...s, maxConcurrentDeep: v }))}
-                        onReset={() => setDeepSettings((s) => ({ ...s, maxConcurrentDeep: 1 }))}
-                      />
-                      <label htmlFor="deep-ai-neural-scoring" className="flex items-center gap-1.5 cursor-pointer text-[#D1D5DB]">
-                        <input
-                          id="deep-ai-neural-scoring"
-                          name="deep-ai-neural-scoring"
-                          type="checkbox"
-                          checked={deepSettings.neuralScoring}
-                          onChange={(e) =>
-                            setDeepSettings((s) => ({ ...s, neuralScoring: e.target.checked }))
-                          }
-                          className="rounded accent-indigo-500"
-                        />
-                        Chấm điểm Neural AI (MUSIQ + CLIP-IQA+)
-                      </label>
-                      <label htmlFor="deep-ai-early-stopping" className="flex items-center gap-1.5 cursor-pointer text-[#D1D5DB]">
-                        <input
-                          id="deep-ai-early-stopping"
-                          name="deep-ai-early-stopping"
-                          type="checkbox"
-                          checked={deepSettings.earlyStopping}
-                          onChange={(e) =>
-                            setDeepSettings((s) => ({ ...s, earlyStopping: e.target.checked }))
-                          }
-                          className="rounded accent-indigo-500"
-                        />
-                        Dừng sớm khi mức cải thiện hội tụ
-                      </label>
-                      <label htmlFor="deep-ai-preserve-original" className="flex items-center gap-1.5 cursor-pointer text-[#D1D5DB]">
-                        <input
-                          id="deep-ai-preserve-original"
-                          name="deep-ai-preserve-original"
-                          type="checkbox"
-                          checked={deepSettings.preserveOriginalIfWorse}
-                          onChange={(e) =>
-                            setDeepSettings((s) => ({
-                              ...s,
-                              preserveOriginalIfWorse: e.target.checked,
-                            }))
-                          }
-                          className="rounded accent-indigo-500"
-                        />
-                        Giữ ảnh gốc nếu kết quả kém hơn
-                      </label>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* 6 AI Preset Modes */}
-            <div className="grid grid-cols-3 gap-1">
-              {(
-                [
-                  ['auto', 'AI Auto'],
-                  ['portrait', 'Chân dung'],
-                  ['natural', 'Tự nhiên'],
-                  ['landscape', 'Phong cảnh'],
-                  ['cinematic', 'Điện ảnh'],
-                  ['custom', 'Tùy chỉnh'],
-                ] as Array<[AutoDevelopMode, string]>
-              ).map(([mKey, mLabel]) => (
-                <button
-                  key={mKey}
-                  disabled={analyzingSingle || analyzingBatch !== null}
-                  onClick={() => handleSelectAiMode(mKey)}
-                  className={`py-1 px-1.5 rounded-md text-[10.5px] font-semibold transition-all border ${
-                    aiMode === mKey
-                      ? 'bg-violet-600 text-white border-violet-500 shadow-sm'
-                      : 'bg-[#0D1117] text-[#D1D5DB] border-[#262E3D] hover:bg-[#1E2530]'
-                  }`}
-                >
-                  {mLabel}
-                </button>
-              ))}
-            </div>
-
-            {aiMode === 'custom' && (
-              <div className="p-2 rounded-lg bg-[#0D1117] border border-[#262E3D] space-y-1.5">
-                <SliderRow
-                  label="Độ mạnh thuật toán"
-                  value={Math.round(customPrefs.strength * 100)}
-                  min={40}
-                  max={150}
-                  suffix="%"
-                  onChange={(v) => setCustomPrefs((c) => ({ ...c, strength: v / 100 }))}
-                  onReset={() => setCustomPrefs((c) => ({ ...c, strength: 1.0 }))}
-                />
-                <SliderRow
-                  label="Thiên hướng Ấm / Lạnh"
-                  value={customPrefs.warmthBias}
-                  min={-25}
-                  max={25}
-                  onChange={(v) => setCustomPrefs((c) => ({ ...c, warmthBias: v }))}
-                  onReset={() => setCustomPrefs((c) => ({ ...c, warmthBias: 0 }))}
-                />
-                <SliderRow
-                  label="Tương phản bổ sung"
-                  value={customPrefs.contrastBias}
-                  min={-20}
-                  max={20}
-                  onChange={(v) => setCustomPrefs((c) => ({ ...c, contrastBias: v }))}
-                  onReset={() => setCustomPrefs((c) => ({ ...c, contrastBias: 0 }))}
-                />
+                ))}
               </div>
-            )}
+            </div>
+
+            {/* Loại bối cảnh */}
+            <div className="space-y-1">
+              <label htmlFor="ai-scene-type-select" className="text-[10px] font-semibold text-[#9CA3AF] block">
+                Loại bối cảnh
+              </label>
+              <select
+                id="ai-scene-type-select"
+                name="ai-scene-type-select"
+                disabled={analyzingSingle || analyzingBatch !== null}
+                value={sceneType}
+                onChange={(e) => handleSelectSceneType(e.target.value as AutoDevelopSceneType)}
+                className="w-full px-2 py-1.5 rounded-lg bg-[#0D1117] border border-[#262E3D] text-[11px] font-medium text-[#F3F4F6] focus:outline-none focus:border-[#06B6D4]"
+                title="Để Tự động để hệ thống tự nhận diện, hoặc chọn đúng loại ảnh để cân chỉnh sát ý đồ chụp hơn"
+              >
+                <option value="auto">Tự động nhận diện bối cảnh</option>
+                <option value="portrait">Chân dung</option>
+                <option value="group_portrait">Chân dung nhóm</option>
+                <option value="event">Sự kiện / Tiệc trong nhà</option>
+                <option value="landscape">Phong cảnh</option>
+                <option value="architecture">Kiến trúc</option>
+                <option value="street">Đường phố</option>
+                <option value="low_light">Thiếu sáng / Ban đêm</option>
+              </select>
+            </div>
 
             {/* Primary 1-Click Run & Live Apply Button + Remove AI Layer */}
-            <div className="flex gap-1.5">
+            <div className="flex gap-1.5 pt-0.5">
               <button
                 disabled={disabled || analyzingSingle || analyzingBatch !== null}
-                onClick={() => runAndApplySinglePhoto(aiMode)}
-                className="mg-btn flex-1 py-2 px-3 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[11.5px] font-bold flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-45"
-                title="AI tự động phân tích ánh sáng, cân bằng trắng và màu da để cân chỉnh tối ưu cho ảnh này"
+                onClick={() => runAndApplySinglePhoto(editStyle, sceneType)}
+                className="mg-btn flex-1 py-2 px-3 rounded-lg bg-[#06B6D4] hover:bg-[#0891B2] text-[#04232B] text-[11.5px] font-bold flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-45"
+                title="Tự động phân tích ảnh, cân chỉnh ánh sáng, cân bằng màu sắc và giữ màu da tự nhiên"
               >
                 {analyzingSingle ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
-                  <Wand2 className="w-3.5 h-3.5" />
+                  <WandSparkles className="w-3.5 h-3.5" />
                 )}
                 {currentReport ? 'Cân chỉnh lại ảnh này' : 'Tự động cân chỉnh ảnh này'}
               </button>
@@ -1569,19 +1484,21 @@ export const AdjustPanel: React.FC = () => {
                 <button
                   onClick={() => removeAiAutoDevelop(activePhotoId)}
                   className="px-2.5 py-2 rounded-lg bg-[#0D1117] hover:bg-red-500/15 border border-[#262E3D] hover:border-red-500/40 text-[#9CA3AF] hover:text-red-300 text-[11px] font-semibold transition-colors"
-                  title="Gỡ lớp cân màu AI, trả về trạng thái trước đó"
+                  title="Gỡ lớp cân chỉnh tự động, trả ảnh về trạng thái trước đó"
                 >
-                  Gỡ AI
+                  Gỡ
                 </button>
               )}
             </div>
 
-            {/* Live 120 FPS WebGL2 AI Intensity Slider */}
+            {/* Live AI Intensity Slider */}
             {currentReport && activePhotoId && !currentReport.preservedOriginal && (
               <div className="p-2 rounded-lg bg-[#0D1117] border border-[#262E3D]">
                 <SliderRow
-                  label="Cường độ lớp màu AI (120 FPS)"
+                  label="Mức độ áp dụng"
+                  tooltip="Điều chỉnh độ mạnh nhẹ của kết quả tự động cân chỉnh. Kéo giảm để giữ lại nhiều nét gốc hơn."
                   value={currentAiIntensity}
+                  defaultValue={100}
                   min={0}
                   max={150}
                   suffix="%"
@@ -1593,7 +1510,7 @@ export const AdjustPanel: React.FC = () => {
 
             {optProgress && (
               <div className="space-y-1">
-                <div className="flex items-center justify-between text-[10px] text-violet-300 font-medium gap-1.5">
+                <div className="flex items-center justify-between text-[10px] text-[#22D3EE] font-medium gap-1.5">
                   <span className="truncate">{optProgress.stage}</span>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <span className="tabular-nums">{optProgress.percent}%</span>
@@ -1609,197 +1526,289 @@ export const AdjustPanel: React.FC = () => {
                 </div>
                 <div className="h-1.5 rounded-full bg-[#0D1117] overflow-hidden">
                   <div
-                    className="h-full bg-violet-500 transition-all duration-150"
+                    className="h-full bg-[#06B6D4] transition-all duration-150"
                     style={{ width: `${optProgress.percent}%` }}
                   />
                 </div>
               </div>
             )}
 
+            {/* Plain-Vietnamese AI Result Explanation */}
             {currentReport && (
-              <div className="p-2.5 rounded-lg bg-[#0D1117] border border-[#262E3D] space-y-2">
-                <div className="flex items-center justify-between text-[10.5px]">
-                  <span className="font-semibold text-[#D1D5DB]">
-                    Chất lượng:{' '}
-                    <b className="text-[#9CA3AF]">{currentReport.originalScore.total}</b> →{' '}
-                    <b className="text-emerald-400">{currentReport.optimizedScore.total}</b>
-                    {currentReport.improvement > 0 && (
-                      <span className="text-emerald-400 font-bold">
-                        {' '}
-                        (+{currentReport.improvement})
-                      </span>
-                    )}
+              <div className="p-2.5 rounded-lg bg-[#0D1117] border border-[#262E3D] space-y-2 text-[10.5px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-[#F3F4F6]">
+                    {currentReport.analysis.genreLabelVi}
                   </span>
                   <span className="text-[10px] text-[#9CA3AF] tabular-nums shrink-0">
-                    {currentReport.elapsedMs} ms
+                    {Math.round(currentReport.elapsedMs)} ms
                   </span>
                 </div>
 
-                <div className="text-[9.5px] text-[#9CA3AF] leading-snug">
-                  Engine: <span className="text-[#D1D5DB]">{currentReport.modelAvailability.activeRuntimeLabel}</span>
-                </div>
+                {currentReport.analysis.sceneConfidence === 'low' && currentReport.analysis.sceneConfidenceNoteVi && (
+                  <div className="text-[10px] text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded px-2 py-1">
+                    {currentReport.analysis.sceneConfidenceNoteVi}
+                  </div>
+                )}
 
-                {/* Real Neural MUSIQ & CLIP-IQA+ Scores */}
-                <div className="grid grid-cols-2 gap-1.5 text-[10px] bg-[#161B22] p-1.5 rounded border border-[#262E3D]">
-                  <div>
-                    <span className="text-[#9CA3AF]">Google MUSIQ: </span>
-                    <b className="text-[#F3F4F6]">
-                      {currentReport.optimizedScore.musiqScore ?? currentReport.optimizedScore.technical}
-                    </b>
-                  </div>
-                  <div>
-                    <span className="text-[#9CA3AF]">CLIP-IQA+: </span>
-                    <b className="text-[#F3F4F6]">
-                      {currentReport.optimizedScore.qAlignScore ?? currentReport.optimizedScore.aesthetic}
-                    </b>
-                  </div>
-                  <div>
-                    <span className="text-[#9CA3AF]">Màu &amp; Da thật: </span>
-                    <b className="text-emerald-400">{currentReport.optimizedScore.naturalColor}/100</b>
-                  </div>
-                  <div>
-                    <span className="text-[#9CA3AF]">Cân bằng sáng: </span>
-                    <b className="text-[#60A5FA]">{currentReport.optimizedScore.exposureBalance}/100</b>
-                  </div>
-                </div>
-
-                {/* Deep AI Telemetry */}
-                <div className="flex flex-wrap items-center gap-1.5 text-[9.5px] text-[#9CA3AF]">
-                  <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 font-semibold uppercase">
-                    {currentReport.qualityMode || 'balanced'}
-                  </span>
-                  <span>
-                    {currentReport.candidatesTested} phương án • {currentReport.refinementRounds ?? 0} vòng
-                  </span>
-                  {typeof currentReport.inferenceCount === 'number' && currentReport.inferenceCount > 0 && (
-                    <span>• {currentReport.inferenceCount} lượt AI</span>
-                  )}
-                  <span>• {currentReport.optimizedScore.evaluatorBackend}</span>
-                </div>
-
-                <p className="text-[10.5px] text-[#D1D5DB] leading-relaxed">
-                  {currentReport.analysis.summaryVi}
+                <p className="text-[#D1D5DB] leading-relaxed">
+                  {currentReport.explanation?.reasonVi || currentReport.analysis.summaryVi}
                 </p>
 
-                <div className="flex flex-wrap gap-1">
-                  {currentReport.analysis.tags.map((tag, i) => (
-                    <span
-                      key={i}
-                      className="px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-500/25 text-violet-300 text-[10px] font-semibold"
-                    >
-                      {tag}
-                    </span>
-                  ))}
-                </div>
+                {/* What was changed */}
+                {currentReport.explanation?.changesVi && currentReport.explanation.changesVi.length > 0 && (
+                  <div className="space-y-1 pt-1 border-t border-[#262E3D]">
+                    <div className="text-[10px] font-semibold text-[#9CA3AF]">Đã thay đổi:</div>
+                    <ul className="list-disc pl-4 space-y-0.5 text-[#E5E7EB]">
+                      {currentReport.explanation.changesVi.map((item, idx) => (
+                        <li key={idx}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
-                {!currentReport.preservedOriginal && (
-                  <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-[#9CA3AF] tabular-nums pt-1 border-t border-[#262E3D]">
-                    {currentReport.appliedParams.exposure !== 0 && (
-                      <span>
-                        EV:{' '}
-                        <b>
-                          {currentReport.appliedParams.exposure > 0
-                            ? `+${currentReport.appliedParams.exposure}`
-                            : currentReport.appliedParams.exposure}
-                        </b>
+                {/* Affected areas */}
+                {currentReport.explanation?.affectedAreasVi && currentReport.explanation.affectedAreasVi.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-1">
+                    {currentReport.explanation.affectedAreasVi.map((area, i) => (
+                      <span
+                        key={i}
+                        className="px-1.5 py-0.5 rounded bg-[#06B6D4]/15 border border-[#06B6D4]/30 text-[#22D3EE] text-[10px] font-medium"
+                      >
+                        {area}
                       </span>
-                    )}
-                    {currentReport.appliedParams.temp !== 0 && (
-                      <span>
-                        Temp:{' '}
-                        <b>
-                          {currentReport.appliedParams.temp > 0
-                            ? `+${currentReport.appliedParams.temp}`
-                            : currentReport.appliedParams.temp}
-                        </b>
-                      </span>
-                    )}
-                    {currentReport.appliedParams.highlights !== 0 && (
-                      <span>
-                        Highlights: <b>{currentReport.appliedParams.highlights}</b>
-                      </span>
-                    )}
-                    {currentReport.appliedParams.shadows !== 0 && (
-                      <span>
-                        Shadows: <b>+{currentReport.appliedParams.shadows}</b>
-                      </span>
-                    )}
-                    {currentReport.appliedParams.blacks !== 0 && (
-                      <span>
-                        Blacks: <b>{currentReport.appliedParams.blacks}</b>
-                      </span>
-                    )}
-                    {currentReport.appliedParams.dehaze !== 0 && (
-                      <span>
-                        Dehaze: <b>+{currentReport.appliedParams.dehaze}</b>
-                      </span>
-                    )}
-                    {currentReport.appliedParams.contrast !== 0 && (
-                      <span>
-                        Contrast: <b>+{currentReport.appliedParams.contrast}</b>
-                      </span>
-                    )}
-                    {currentReport.appliedParams.hsl_lum.Orange !== 0 && (
-                      <span>
-                        Sáng da (Orange): <b>+{currentReport.appliedParams.hsl_lum.Orange}</b>
-                      </span>
-                    )}
-                    {currentReport.appliedParams.hsl_sat.Yellow !== 0 && (
-                      <span>
-                        Dịu nền Vàng: <b>{currentReport.appliedParams.hsl_sat.Yellow}</b>
-                      </span>
-                    )}
+                    ))}
+                  </div>
+                )}
+
+                {/* Preserved original / Fallback warnings */}
+                {currentReport.preservedOriginal && (
+                  <div className="text-[10px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded px-2 py-1">
+                    Ảnh gốc đã cân bằng tốt hoặc không cần can thiệp thêm — giữ nguyên ảnh gốc.
+                  </div>
+                )}
+
+                {((currentReport.fallbackWarnings && currentReport.fallbackWarnings.length > 0) ||
+                  (currentReport.explanation?.fallbackNotesVi && currentReport.explanation.fallbackNotesVi.length > 0)) && (
+                  <div className="text-[10px] text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded px-2 py-1 space-y-0.5">
+                    {(currentReport.explanation?.fallbackNotesVi || currentReport.fallbackWarnings || []).map((w, idx) => (
+                      <div key={idx}>{w}</div>
+                    ))}
                   </div>
                 )}
 
                 {currentReport.recommendedEnhancements.restormerDenoise && (
                   <div className="text-[10px] text-amber-300 bg-amber-500/15 border border-amber-500/30 rounded px-2 py-1">
-                    Gợi ý: Ảnh có nhiễu ISO cao — bạn có thể kéo thanh <b>Khử nhiễu AI</b> bên dưới.
+                    Gợi ý: Ảnh có nhiễu hạt rõ — bạn có thể kéo thêm thanh <b>Khử nhiễu</b> bên dưới.
                   </div>
                 )}
               </div>
             )}
 
+            {/* Batch Album Auto-Develop */}
             <div className="pt-1.5 border-t border-[#262E3D] space-y-1.5">
               <button
                 disabled={photos.length === 0 || analyzingBatch !== null}
                 onClick={() => handleAnalyzeBatchAlbum(false)}
-                className="w-full py-1.5 px-2.5 rounded-lg bg-[#0D1117] hover:bg-violet-500/15 border border-violet-500/35 text-violet-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45"
+                className="w-full py-1.5 px-2.5 rounded-lg bg-[#0D1117] hover:bg-[#06B6D4]/15 border border-[#06B6D4]/35 text-[#22D3EE] text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45"
+                title="Tự động phân tích và cân chỉnh ánh sáng, màu sắc cho từng ảnh trong album"
               >
                 {analyzingBatch === 'auto' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
-                  <Sparkles className="w-3.5 h-3.5 text-violet-400" />
+                  <WandSparkles className="w-3.5 h-3.5 text-[#06B6D4]" />
                 )}
-                Tự động Cân sáng &amp; Màu cả Album ({photos.length} ảnh)
+                Tự động cân chỉnh toàn bộ album ({photos.length} ảnh)
               </button>
 
               <button
                 disabled={photos.length <= 1 || !activePhoto || analyzingBatch !== null}
                 onClick={() => handleAnalyzeBatchAlbum(true)}
-                className="w-full py-1.5 px-2.5 rounded-lg bg-[#0D1117] hover:bg-indigo-500/15 border border-indigo-500/35 text-indigo-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45"
-                title="Dùng độ sáng vùng mặt và cân bằng trắng của ảnh hiện tại làm chuẩn để cân đồng đều toàn bộ Album"
+                className="w-full py-1.5 px-2.5 rounded-lg bg-[#0D1117] hover:bg-[#3B82F6]/15 border border-[#3B82F6]/35 text-[#93C5FD] text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45"
+                title="Dùng ánh sáng và cân bằng màu của ảnh hiện tại làm chuẩn để đồng bộ cho toàn bộ album"
               >
                 {analyzingBatch === 'match' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
-                  <Palette className="w-3.5 h-3.5" />
+                  <Palette className="w-3.5 h-3.5 text-[#3B82F6]" />
                 )}
-                Khớp sáng &amp; màu Album theo ảnh này (AI Match)
+                Khớp sáng và màu album theo ảnh này
               </button>
+            </div>
+
+            {/* Collapsible Advanced AI Diagnostics & Tuning (Technical details hidden by default) */}
+            <div className="pt-1 border-t border-[#262E3D]">
+              <button
+                type="button"
+                aria-expanded={showAiDiagnostics}
+                onClick={() => setShowAiDiagnostics((v) => !v)}
+                className="w-full flex items-center justify-between text-[10.5px] font-semibold text-[#9CA3AF] hover:text-[#F3F4F6] py-0.5"
+              >
+                <span className="flex items-center gap-1.5">
+                  <Activity className="w-3 h-3 text-[#06B6D4]" />
+                  Chẩn đoán &amp; tùy chỉnh nâng cao
+                </span>
+                {showAiDiagnostics ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" />
+                )}
+              </button>
+
+              {showAiDiagnostics && (
+                <div className="mt-2 p-2.5 rounded-lg bg-[#0D1117] border border-[#262E3D] space-y-2 text-[10px]">
+                  {deepSettings.qualityMode === 'deep' && (
+                    <div className="space-y-1.5 pb-2 border-b border-[#262E3D]">
+                      <div className="font-semibold text-[#D1D5DB]">Tùy chỉnh chế độ Chuyên sâu</div>
+                      <select
+                        id="deep-ai-preset-select"
+                        name="deep-ai-preset-select"
+                        value={deepSettings.deepPreset}
+                        onChange={(e) =>
+                          setDeepSettings((s) => ({
+                            ...s,
+                            deepPreset: e.target.value as DeepAIPresetId,
+                          }))
+                        }
+                        className="w-full px-2 py-1 bg-[#161B22] border border-[#262E3D] rounded-md text-[10.5px] text-[#F3F4F6]"
+                      >
+                        {(Object.keys(DEEP_AI_PRESET_META) as DeepAIPresetId[]).map((pid) => (
+                          <option key={pid} value={pid}>
+                            {DEEP_AI_PRESET_META[pid].label}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => setShowDeepAdvanced((v) => !v)}
+                        className="text-[10px] text-[#06B6D4] hover:underline font-medium"
+                      >
+                        {showDeepAdvanced ? 'Ẩn tham số tối ưu' : 'Hiện tham số tối ưu'}
+                      </button>
+                      {showDeepAdvanced && (
+                        <div className="space-y-1.5 pt-1">
+                          <SliderRow
+                            label="Số phương án thử nghiệm"
+                            value={deepSettings.maxCandidates}
+                            min={4}
+                            max={16}
+                            onChange={(v) => setDeepSettings((s) => ({ ...s, maxCandidates: v }))}
+                            onReset={() => setDeepSettings((s) => ({ ...s, maxCandidates: 10 }))}
+                          />
+                          <SliderRow
+                            label="Số vòng tinh chỉnh"
+                            value={deepSettings.refinementRounds}
+                            min={0}
+                            max={4}
+                            onChange={(v) => setDeepSettings((s) => ({ ...s, refinementRounds: v }))}
+                            onReset={() => setDeepSettings((s) => ({ ...s, refinementRounds: 2 }))}
+                          />
+                          <SliderRow
+                            label="Giới hạn thời gian"
+                            value={deepSettings.maxInferenceTime}
+                            min={5}
+                            max={60}
+                            suffix="s"
+                            onChange={(v) => setDeepSettings((s) => ({ ...s, maxInferenceTime: v }))}
+                            onReset={() => setDeepSettings((s) => ({ ...s, maxInferenceTime: 25 }))}
+                          />
+                          <label htmlFor="deep-ai-neural-scoring" className="flex items-center gap-1.5 cursor-pointer text-[#D1D5DB]">
+                            <input
+                              id="deep-ai-neural-scoring"
+                              name="deep-ai-neural-scoring"
+                              type="checkbox"
+                              checked={deepSettings.neuralScoring}
+                              onChange={(e) =>
+                                setDeepSettings((s) => ({ ...s, neuralScoring: e.target.checked }))
+                              }
+                              className="rounded accent-[#06B6D4]"
+                            />
+                            Bật đánh giá bằng mô hình AI
+                          </label>
+                          <label htmlFor="deep-ai-early-stopping" className="flex items-center gap-1.5 cursor-pointer text-[#D1D5DB]">
+                            <input
+                              id="deep-ai-early-stopping"
+                              name="deep-ai-early-stopping"
+                              type="checkbox"
+                              checked={deepSettings.earlyStopping}
+                              onChange={(e) =>
+                                setDeepSettings((s) => ({ ...s, earlyStopping: e.target.checked }))
+                              }
+                              className="rounded accent-[#06B6D4]"
+                            />
+                            Dừng sớm khi kết quả đã hội tụ
+                          </label>
+                          <label htmlFor="deep-ai-preserve-original" className="flex items-center gap-1.5 cursor-pointer text-[#D1D5DB]">
+                            <input
+                              id="deep-ai-preserve-original"
+                              name="deep-ai-preserve-original"
+                              type="checkbox"
+                              checked={deepSettings.preserveOriginalIfWorse}
+                              onChange={(e) =>
+                                setDeepSettings((s) => ({
+                                  ...s,
+                                  preserveOriginalIfWorse: e.target.checked,
+                                }))
+                              }
+                              className="rounded accent-[#06B6D4]"
+                            />
+                            Giữ ảnh gốc nếu kết quả không tốt hơn
+                          </label>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {currentReport ? (
+                    <div className="space-y-1.5 text-[#9CA3AF]">
+                      <div className="font-semibold text-[#D1D5DB]">Thông tin chẩn đoán lần chạy gần nhất</div>
+                      <div>
+                        Chế độ: <b className="text-[#F3F4F6]">{currentReport.qualityMode || 'balanced'}</b> ·{' '}
+                        {currentReport.candidatesTested} phương án · {currentReport.refinementRounds ?? 0} vòng ·{' '}
+                        {currentReport.inferenceCount ?? 0} lượt suy luận
+                      </div>
+                      <div>
+                        Trạng thái xử lý: <span className="text-[#D1D5DB]">{currentReport.modelAvailability.activeRuntimeLabel}</span>
+                      </div>
+                      {currentReport.providersUsed && Object.keys(currentReport.providersUsed).length > 0 && (
+                        <div className="space-y-0.5">
+                          <div className="text-[#D1D5DB] font-medium">Mô hình &amp; nhà cung cấp thực tế:</div>
+                          {Object.entries(currentReport.providersUsed).map(([modelName, prov]) => (
+                            <div key={modelName} className="flex items-center justify-between gap-2 font-mono text-[9.5px]">
+                              <span className="truncate">{modelName}</span>
+                              <span className={prov.includes('CPU') ? 'text-amber-300' : 'text-emerald-400'}>
+                                {prov}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {currentReport.stageTimingsMs && (
+                        <div className="text-[9.5px]">
+                          Thời gian các bước: Phân tích {currentReport.stageTimingsMs.understanding_ms ?? 0}ms · Đánh giá {currentReport.stageTimingsMs.perceptual_evaluation_ms ?? 0}ms · Tinh chỉnh {currentReport.stageTimingsMs.refinement_ms ?? 0}ms
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="text-[#9CA3AF]">
+                      Chạy <b>Tự động cân chỉnh ảnh này</b> để xem mô hình AI thực tế, nhà cung cấp thực thi và thời gian từng bước.
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </section>
 
-          {/* Identity Lock & Dual-AI Face Detection */}
+          {/* 2. Nhận diện khuôn mặt */}
           <section className="p-3 rounded-xl bg-[#162120] border border-emerald-500/25 space-y-2.5">
             <div className="flex items-start justify-between gap-2">
               <div className="space-y-0.5">
                 <div className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                  Khoá nét mặt gốc (Giữ ngũ quan)
+                  <ScanFace className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  Nhận diện khuôn mặt &amp; Giữ nét gốc
                 </div>
                 <p className="text-[10.5px] text-[#9CA3AF] leading-snug">
-                  Cấm AI làm biến dạng mắt, mũi, khuôn miệng và giữ nguyên nốt ruồi duyên tự nhiên.
+                  Giữ nguyên đường nét mắt, mũi, miệng và các đặc điểm tự nhiên trên gương mặt.
                 </p>
               </div>
               <input
@@ -1813,43 +1822,15 @@ export const AdjustPanel: React.FC = () => {
                   updateActiveEnhance({ preserve_identity: locked });
                 }}
                 className="rounded accent-emerald-500 cursor-pointer mt-1"
+                title="Giữ nguyên cấu trúc khuôn mặt gốc khi làm đẹp hoặc phục hồi chi tiết"
               />
             </div>
 
             <div className="pt-2 border-t border-emerald-500/20 space-y-2">
-              <select
-                id="face-detector-select"
-                name="face-detector-select"
-                value={edit.beauty.detector_mode || 'ensemble_sota'}
-                onChange={(e) => {
-                  setShowFaceBoxes(true);
-                  updateActiveBeauty({ detector_mode: e.target.value as FaceDetectorMode });
-                }}
-                className="w-full px-2 py-1.5 rounded-lg bg-[#0D1117] border border-[#262E3D] text-[11px] font-semibold text-[#F3F4F6]"
-              >
-                <option value="ensemble_sota">Kết hợp kép: RetinaFace-10G + YOLOv8 (Chuẩn nhất)</option>
-                <option value="retinaface_hd">RetinaFace-10G Đa tầng SAHI (Ảnh tập thể)</option>
-                <option value="retinaface_10g">InsightFace RetinaFace-10G (Góc nghiêng)</option>
-                <option value="yoloface_8n">Ultralytics YOLOv8-Face (Nhanh)</option>
-              </select>
-
-              <SliderRow
-                label="Ngưỡng tin cậy khuôn mặt"
-                value={edit.beauty.face_confidence ?? 60}
-                min={35}
-                max={88}
-                suffix="%"
-                onChange={(v) => {
-                  setShowFaceBoxes(true);
-                  updateActiveBeauty({ face_confidence: v });
-                }}
-                onReset={() => updateActiveBeauty({ face_confidence: 60 })}
-              />
-
-              <div className="flex items-center justify-between text-[11px] pt-1">
+              <div className="flex items-center justify-between text-[11px]">
                 <span className="font-bold text-emerald-300 flex items-center gap-1">
                   <Users className="w-3.5 h-3.5 text-emerald-400" />
-                  Chọn mặt ({detectedFaces.filter((f) => f.selected !== false).length}/
+                  Khuôn mặt đã chọn ({detectedFaces.filter((f) => f.selected !== false).length}/
                   {detectedFaces.length})
                 </span>
                 {detectedFaces.length > 0 && (
@@ -1860,7 +1841,7 @@ export const AdjustPanel: React.FC = () => {
                     }}
                     className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10.5px] font-semibold"
                   >
-                    Sửa tất cả
+                    Chọn tất cả
                   </button>
                 )}
               </div>
@@ -1877,7 +1858,7 @@ export const AdjustPanel: React.FC = () => {
                           toggleFaceSelected(f);
                         }}
                         onDoubleClick={() => selectOnlyFace(f)}
-                        title="Bấm: Bật/tắt mặt này • Nhấp đúp: Chỉ sửa riêng mặt này"
+                        title="Bấm: Bật hoặc tắt khuôn mặt này • Nhấp đúp: Chỉ chỉnh riêng khuôn mặt này"
                         className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 border ${
                           isSel
                             ? 'bg-[#3B82F6] text-white border-[#3B82F6]'
@@ -1900,9 +1881,10 @@ export const AdjustPanel: React.FC = () => {
                       ? 'bg-emerald-600 text-white shadow-sm'
                       : 'bg-[#0D1117] border border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/15'
                   }`}
+                  title="Kéo chuột khoanh thêm khuôn mặt nếu nhận diện tự động chưa thấy"
                 >
                   <PlusSquare className="w-3.5 h-3.5" />
-                  {manualFaceMode ? 'Xong khoanh mặt' : '+ Khoanh mặt thủ công'}
+                  {manualFaceMode ? 'Xong khoanh mặt' : 'Khoanh mặt thủ công'}
                 </button>
                 {((edit.beauty.manual_faces?.length || 0) > 0 ||
                   (edit.beauty.excluded_faces?.length || 0) > 0 ||
@@ -1915,15 +1897,60 @@ export const AdjustPanel: React.FC = () => {
                   </button>
                 )}
               </div>
+
+              {/* Advanced face detector controls tucked behind progressive disclosure */}
+              <button
+                type="button"
+                aria-expanded={showFaceAdvanced}
+                onClick={() => setShowFaceAdvanced((v) => !v)}
+                className="w-full flex items-center justify-between text-[10px] font-medium text-[#9CA3AF] hover:text-[#F3F4F6] pt-1"
+              >
+                <span>Tùy chỉnh nhận diện nâng cao</span>
+                {showFaceAdvanced ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+              </button>
+
+              {showFaceAdvanced && (
+                <div className="space-y-2 pt-1">
+                  <select
+                    id="face-detector-select"
+                    name="face-detector-select"
+                    value={edit.beauty.detector_mode || 'ensemble_sota'}
+                    onChange={(e) => {
+                      setShowFaceBoxes(true);
+                      updateActiveBeauty({ detector_mode: e.target.value as FaceDetectorMode });
+                    }}
+                    className="w-full px-2 py-1.5 rounded-lg bg-[#0D1117] border border-[#262E3D] text-[11px] font-medium text-[#F3F4F6]"
+                  >
+                    <option value="ensemble_sota">Chính xác cao (kết hợp hai bộ nhận diện)</option>
+                    <option value="retinaface_hd">Ảnh tập thể đông người (quét độ phân giải cao)</option>
+                    <option value="retinaface_10g">Góc nghiêng / chân dung chuẩn</option>
+                    <option value="yoloface_8n">Chế độ nhanh</option>
+                  </select>
+
+                  <SliderRow
+                    label="Độ nhạy nhận diện khuôn mặt"
+                    tooltip="Giảm xuống nếu hệ thống bỏ sót khuôn mặt ở xa; tăng lên nếu nhận nhầm nền phía sau."
+                    value={edit.beauty.face_confidence ?? 60}
+                    min={35}
+                    max={88}
+                    suffix="%"
+                    onChange={(v) => {
+                      setShowFaceBoxes(true);
+                      updateActiveBeauty({ face_confidence: v });
+                    }}
+                    onReset={() => updateActiveBeauty({ face_confidence: 60 })}
+                  />
+                </div>
+              )}
             </div>
           </section>
 
-          {/* Portrait Beauty AI */}
+          {/* 3. Làm đẹp chân dung */}
           <section className="space-y-2.5 bg-[#1E2530]/60 p-3 rounded-xl border border-[#262E3D]">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-bold text-[#F3F4F6] flex items-center gap-1.5">
                 <UserCheck className="w-3.5 h-3.5 text-rose-400" />
-                Làm đẹp chân dung AI
+                Làm đẹp chân dung
               </h3>
               <input
                 id="portrait-beauty-toggle"
@@ -1942,86 +1969,90 @@ export const AdjustPanel: React.FC = () => {
               />
             </div>
 
-            {parsingInstalled.length > 0 && (
-              <select
-                id="face-parsing-model-select"
-                name="face-parsing-model-select"
-                value={activeParsing?.id || ''}
-                onChange={(e) => handleQuickSwitchModel('face_parsing', e.target.value)}
-                className="w-full px-2 py-1 rounded-md bg-[#0D1117] border border-[#262E3D] text-[#E5E7EB] text-[10.5px] font-medium"
-              >
-                {parsingInstalled.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    Tách da: {m.name}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            <SliderRow label="Mịn da giữ vân (FreqSep)" value={edit.beauty.skin_smooth} min={0} max={100} onChange={(v) => updateActiveBeauty({ enabled: true, skin_smooth: v })} onReset={() => updateActiveBeauty({ skin_smooth: 0 })} />
-            <SliderRow label="Trắng hồng da mặt" value={edit.beauty.skin_brighten} min={0} max={100} onChange={(v) => updateActiveBeauty({ enabled: true, skin_brighten: v })} onReset={() => updateActiveBeauty({ skin_brighten: 0 })} />
-            <SliderRow label="Xóa mụn / khuyết điểm" value={edit.beauty.blemish_remove} min={0} max={100} onChange={(v) => updateActiveBeauty({ enabled: true, blemish_remove: v })} onReset={() => updateActiveBeauty({ blemish_remove: 0 })} />
-            <SliderRow label="Xóa quầng thâm mắt" value={edit.beauty.dark_circle_remove} min={0} max={100} onChange={(v) => updateActiveBeauty({ enabled: true, dark_circle_remove: v })} onReset={() => updateActiveBeauty({ dark_circle_remove: 0 })} />
-            <SliderRow label="Sáng mắt & Trắng răng" value={edit.beauty.eye_teeth_brighten} min={0} max={100} onChange={(v) => updateActiveBeauty({ enabled: true, eye_teeth_brighten: v })} onReset={() => updateActiveBeauty({ eye_teeth_brighten: 0 })} />
-            <SliderRow label="Hồng môi tự nhiên" value={edit.beauty.lip_tint} min={0} max={100} onChange={(v) => updateActiveBeauty({ enabled: true, lip_tint: v })} onReset={() => updateActiveBeauty({ lip_tint: 0 })} />
+            <SliderRow label="Làm mịn da giữ chi tiết" tooltip="Làm đều bề mặt da nhưng vẫn giữ lỗ chân lông và nét tự nhiên. Dùng mức 30–55 cho ảnh chân dung." value={edit.beauty.skin_smooth} min={0} max={100} onChange={(v) => updateActiveBeauty({ enabled: true, skin_smooth: v })} onReset={() => updateActiveBeauty({ skin_smooth: 0 })} />
+            <SliderRow label="Làm sáng da tự nhiên" tooltip="Nâng nhẹ độ sáng và sắc hồng cho vùng da mặt. Dùng khi da hơi sạm hoặc thiếu ánh sáng." value={edit.beauty.skin_brighten} min={0} max={100} onChange={(v) => updateActiveBeauty({ enabled: true, skin_brighten: v })} onReset={() => updateActiveBeauty({ skin_brighten: 0 })} />
+            <SliderRow label="Xóa mụn &amp; khuyết điểm" tooltip="Làm mờ các nốt mụn nhỏ và vết thâm trên da mặt mà không làm mờ mắt hoặc tóc." value={edit.beauty.blemish_remove} min={0} max={100} onChange={(v) => updateActiveBeauty({ enabled: true, blemish_remove: v })} onReset={() => updateActiveBeauty({ blemish_remove: 0 })} />
+            <SliderRow label="Giảm quầng thâm mắt" tooltip="Làm sáng nhẹ vùng dưới mắt giúp gương mặt tươi tỉnh hơn." value={edit.beauty.dark_circle_remove} min={0} max={100} onChange={(v) => updateActiveBeauty({ enabled: true, dark_circle_remove: v })} onReset={() => updateActiveBeauty({ dark_circle_remove: 0 })} />
+            <SliderRow label="Sáng mắt &amp; trắng răng" tooltip="Tăng độ trong cho mắt và khử nhẹ sắc vàng trên răng." value={edit.beauty.eye_teeth_brighten} min={0} max={100} onChange={(v) => updateActiveBeauty({ enabled: true, eye_teeth_brighten: v })} onReset={() => updateActiveBeauty({ eye_teeth_brighten: 0 })} />
+            <SliderRow label="Sắc môi tự nhiên" tooltip="Thêm sắc hồng nhẹ cho môi để gương mặt có sức sống hơn." value={edit.beauty.lip_tint} min={0} max={100} onChange={(v) => updateActiveBeauty({ enabled: true, lip_tint: v })} onReset={() => updateActiveBeauty({ lip_tint: 0 })} />
           </section>
 
-          {/* Face Restore & AI Denoise */}
+          {/* 4. Phục hồi khuôn mặt & Khử nhiễu */}
           <section className="space-y-2.5 bg-[#1E2530]/60 p-3 rounded-xl border border-[#262E3D]">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-bold text-[#F3F4F6] flex items-center gap-1.5">
-                <Wand2 className="w-3.5 h-3.5 text-violet-400" />
-                Phục hồi nét mặt &amp; Khử nhiễu AI
+                <ShieldCheck className="w-3.5 h-3.5 text-[#06B6D4]" />
+                Phục hồi khuôn mặt &amp; Khử nhiễu
               </h3>
               <button
                 onClick={() => setSettingsModalOpen(true)}
                 className="text-[10.5px] text-[#60A5FA] hover:underline flex items-center gap-0.5 font-medium"
+                title="Mở phần quản lý mô hình AI trong Cài đặt"
               >
-                <Settings className="w-3 h-3" />
-                Tải Model
+                <Settings2 className="w-3 h-3" />
+                Mô hình AI
               </button>
             </div>
 
-            {restoreInstalled.length > 0 && (
-              <select
-                id="face-restore-model-select"
-                name="face-restore-model-select"
-                value={activeRestore?.id || ''}
-                onChange={(e) => handleQuickSwitchModel('face_restore', e.target.value)}
-                className="w-full px-2 py-1 rounded-md bg-[#0D1117] border border-[#262E3D] text-[#E5E7EB] text-[10.5px] font-medium"
-              >
-                {restoreInstalled.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    Nét mặt: {m.name}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            <SliderRow label="Phục hồi nét mặt AI (FFHQ)" value={edit.enhance.face_restore} min={0} max={100} suffix="%" onChange={(v) => updateActiveEnhance({ face_restore: v })} onReset={() => updateActiveEnhance({ face_restore: 0 })} />
+            <SliderRow label="Phục hồi khuôn mặt" tooltip="Làm rõ lại chi tiết khuôn mặt bị mờ nhẹ hoặc thiếu nét. Kéo vừa phải (30–60%) để giữ vẻ tự nhiên." value={edit.enhance.face_restore} min={0} max={100} suffix="%" onChange={(v) => updateActiveEnhance({ face_restore: v })} onReset={() => updateActiveEnhance({ face_restore: 0 })} />
 
             {activeRestore?.id === 'codeformer' && (
-              <SliderRow label="Giữ nét mặt gốc (CodeFormer w)" value={edit.enhance.face_restore_fidelity} min={0} max={100} suffix="%" onChange={(v) => updateActiveEnhance({ face_restore_fidelity: v })} onReset={() => updateActiveEnhance({ face_restore_fidelity: 65 })} />
+              <SliderRow label="Mức giữ nét mặt gốc" tooltip="Giá trị càng cao thì khuôn mặt càng bám sát ảnh gốc, ít can thiệp lại chi tiết." value={edit.enhance.face_restore_fidelity} min={0} max={100} suffix="%" onChange={(v) => updateActiveEnhance({ face_restore_fidelity: v })} onReset={() => updateActiveEnhance({ face_restore_fidelity: 65 })} />
             )}
 
-            {denoiseInstalled.length > 0 && (
-              <select
-                id="ai-denoise-model-select"
-                name="ai-denoise-model-select"
-                value={activeDenoise?.id || ''}
-                onChange={(e) => handleQuickSwitchModel('ai_denoise', e.target.value)}
-                className="w-full px-2 py-1 rounded-md bg-[#0D1117] border border-[#262E3D] text-[#E5E7EB] text-[10.5px] font-medium"
-              >
-                {denoiseInstalled.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    Khử nhiễu: {m.name}
-                  </option>
-                ))}
-              </select>
-            )}
+            <SliderRow label="Khử nhiễu" tooltip="Làm sạch hạt nhiễu khi chụp thiếu sáng hoặc ISO cao mà vẫn giữ lại chi tiết chính." value={edit.enhance.denoise} min={0} max={100} suffix="%" onChange={(v) => updateActiveEnhance({ denoise: v })} onReset={() => updateActiveEnhance({ denoise: 0 })} />
+            <SliderRow label="Tăng độ nét thông minh" tooltip="Làm rõ chi tiết tổng thể sau khi khử nhiễu mà không tạo viền gắt." value={edit.enhance.sharpen} min={0} max={100} suffix="%" onChange={(v) => updateActiveEnhance({ sharpen: v })} onReset={() => updateActiveEnhance({ sharpen: 0 })} />
 
-            <SliderRow label="Khử nhiễu AI (DirectX 12 GPU)" value={edit.enhance.denoise} min={0} max={100} suffix="%" onChange={(v) => updateActiveEnhance({ denoise: v })} onReset={() => updateActiveEnhance({ denoise: 0 })} />
-            <SliderRow label="Tăng độ nét thông minh" value={edit.enhance.sharpen} min={0} max={100} suffix="%" onChange={(v) => updateActiveEnhance({ sharpen: v })} onReset={() => updateActiveEnhance({ sharpen: 0 })} />
+            {showAiDiagnostics && (parsingInstalled.length > 0 || restoreInstalled.length > 0 || denoiseInstalled.length > 0) && (
+              <div className="pt-2 border-t border-[#262E3D] space-y-1.5">
+                <div className="text-[10px] font-semibold text-[#9CA3AF]">Chọn mô hình nâng cao</div>
+                {parsingInstalled.length > 0 && (
+                  <select
+                    id="face-parsing-model-select"
+                    name="face-parsing-model-select"
+                    value={activeParsing?.id || ''}
+                    onChange={(e) => handleQuickSwitchModel('face_parsing', e.target.value)}
+                    className="w-full px-2 py-1 rounded-md bg-[#0D1117] border border-[#262E3D] text-[#E5E7EB] text-[10.5px]"
+                  >
+                    {parsingInstalled.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        Tách da: {m.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {restoreInstalled.length > 0 && (
+                  <select
+                    id="face-restore-model-select"
+                    name="face-restore-model-select"
+                    value={activeRestore?.id || ''}
+                    onChange={(e) => handleQuickSwitchModel('face_restore', e.target.value)}
+                    className="w-full px-2 py-1 rounded-md bg-[#0D1117] border border-[#262E3D] text-[#E5E7EB] text-[10.5px]"
+                  >
+                    {restoreInstalled.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        Phục hồi mặt: {m.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {denoiseInstalled.length > 0 && (
+                  <select
+                    id="ai-denoise-model-select"
+                    name="ai-denoise-model-select"
+                    value={activeDenoise?.id || ''}
+                    onChange={(e) => handleQuickSwitchModel('ai_denoise', e.target.value)}
+                    className="w-full px-2 py-1 rounded-md bg-[#0D1117] border border-[#262E3D] text-[#E5E7EB] text-[10.5px]"
+                  >
+                    {denoiseInstalled.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        Khử nhiễu: {m.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
           </section>
         </div>
       )}
@@ -2030,11 +2061,16 @@ export const AdjustPanel: React.FC = () => {
       <div className="p-2.5 border-t border-[#262E3D] bg-[#0D1117]/70">
         <button
           disabled={disabled || photos.length <= 1}
-          onClick={syncActiveToAlbum}
+          onClick={() => {
+            if (window.confirm(`Áp dụng toàn bộ thông số chỉnh sửa của ảnh hiện tại cho tất cả ${photos.length} ảnh trong album?`)) {
+              syncActiveToAlbum();
+            }
+          }}
           className="w-full py-2 rounded-xl bg-[#1E2530] hover:bg-[#1E3A5F] border border-[#262E3D] hover:border-[#3B82F6]/50 text-xs font-semibold text-[#E5E7EB] hover:text-[#93C5FD] flex items-center justify-center gap-1.5 transition-colors disabled:opacity-35"
+          title="Áp dụng màu sắc và thông số chỉnh sửa của ảnh này cho toàn bộ album (sẽ hỏi xác nhận trước)"
         >
           <Layers className="w-3.5 h-3.5" />
-          Đồng bộ toàn bộ thông số cho Album ({photos.length})
+          Áp dụng cho toàn bộ album ({photos.length})
         </button>
       </div>
     </aside>

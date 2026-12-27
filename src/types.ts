@@ -285,6 +285,7 @@ export interface AutoDevelopProgressEvent {
   percent: number;
   errors?: string[];
   elapsed_sec?: number;
+  estimated_remaining_sec?: number;
   mode?: string;
   matched_to_reference?: boolean;
   latest_result?: any;

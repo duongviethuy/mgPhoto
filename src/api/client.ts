@@ -2,6 +2,7 @@ import {
   AutoDevelopMode,
   AutoDevelopQualityMode,
   AutoDevelopReport,
+  AutoDevelopSceneType,
   CustomAutoDevelopPrefs,
   DeepAIPresetId,
   ScoringWeights,
@@ -198,6 +199,7 @@ export const api = {
   autoDevelopPhoto: (payload: {
     image_path: string;
     mode?: AutoDevelopMode;
+    scene_type?: AutoDevelopSceneType;
     custom_prefs?: CustomAutoDevelopPrefs;
     weights?: ScoringWeights;
     reference_path?: string | null;
@@ -220,6 +222,7 @@ export const api = {
   autoDevelopBatch: (payload: {
     image_paths: string[];
     mode?: AutoDevelopMode;
+    scene_type?: AutoDevelopSceneType;
     custom_prefs?: CustomAutoDevelopPrefs;
     reference_path?: string | null;
     base_xmp_by_path?: Record<string, PhotoEditState['xmp']>;
@@ -249,6 +252,7 @@ export const api = {
   startAutoDevelopBatch: (payload: {
     image_paths: string[];
     mode?: AutoDevelopMode;
+    scene_type?: AutoDevelopSceneType;
     custom_prefs?: CustomAutoDevelopPrefs;
     reference_path?: string | null;
     base_xmp_by_path?: Record<string, PhotoEditState['xmp']>;
@@ -339,6 +343,7 @@ export const api = {
     }),
   clearCaches: () => request<any>('/api/system/caches/clear', { method: 'POST' }),
   getAIModelsHealth: () => request<any>('/api/ai/models/health'),
+  getAIDiagnostics: () => request<any>('/api/ai/diagnostics'),
 };
 
 export async function pickFolderDialog(title: string): Promise<string | null> {

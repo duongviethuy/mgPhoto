@@ -6,6 +6,7 @@ import {
   AutoDevelopMode,
   AutoDevelopQualityMode,
   AutoDevelopReport,
+  AutoDevelopSceneType,
   CustomAutoDevelopPrefs,
   DEFAULT_CUSTOM_PREFS,
   DEFAULT_SCORING_WEIGHTS,
@@ -76,6 +77,7 @@ export class AutoDevelopEngine {
     mode: AutoDevelopMode = 'auto',
     options?: {
       imagePath?: string;
+      sceneType?: AutoDevelopSceneType;
       referencePath?: string | null;
       fastBatch?: boolean;
       faceCount?: number;
@@ -93,20 +95,21 @@ export class AutoDevelopEngine {
       onProgress?: (p: OptimizationProgress) => void;
     }
   ): Promise<AutoDevelopReport> {
-    // 1. Primary Studio Neural Engine (BiSeNet True Face Skin + Google MUSIQ + CLIP-IQA+ + Zero-DCE++)
+    // 1. Authoritative Backend Neural Engine (single source of truth when backend is reachable)
     let backendError: string | null = null;
     if (options?.imagePath) {
       try {
         options.onProgress?.({
           stage:
             options.qualityMode === 'deep'
-              ? 'Đang phân tích ảnh & chạy Deep AI nhiều vòng...'
-              : 'Đang phân tích ảnh & chấm điểm AI...',
+              ? 'Đang phân tích ảnh và tinh chỉnh chuyên sâu...'
+              : 'Đang phân tích ảnh và đánh giá chất lượng...',
           percent: 35,
         });
         const report = await api.autoDevelopPhoto({
           image_path: options.imagePath,
           mode,
+          scene_type: options.sceneType ?? 'auto',
           custom_prefs: options.customPrefs ?? DEFAULT_CUSTOM_PREFS,
           weights: options.weights ?? DEFAULT_SCORING_WEIGHTS,
           reference_path: options.referencePath ?? null,
@@ -124,13 +127,13 @@ export class AutoDevelopEngine {
         return report;
       } catch (err: any) {
         backendError = err?.message || String(err);
-        console.warn('Neural backend auto-develop fallback to WebGL2:', backendError);
+        console.warn('Backend auto-develop fallback to browser preview analyzer:', backendError);
       }
     }
 
-    // 2. Graceful WebGL2 + Perceptual CV Fallback
+    // 2. Clearly-labeled browser fallback ONLY when backend is unreachable
     const t0 = performance.now();
-    options?.onProgress?.({ stage: 'Nạp bản xem trước WebGL2...', percent: 10 });
+    options?.onProgress?.({ stage: 'Đang dùng chế độ dự phòng trên trình duyệt...', percent: 10 });
 
     let proxy: { canvas: HTMLCanvasElement; rgba: Uint8ClampedArray; width: number; height: number };
     try {
@@ -183,10 +186,15 @@ export class AutoDevelopEngine {
       )
     );
 
-    options?.onProgress?.({ stage: 'Hoàn tất tối ưu WebGL2!', percent: 100 });
+    options?.onProgress?.({ stage: 'Hoàn tất cân chỉnh dự phòng!', percent: 100 });
+
+    const fallbackNote = backendError
+      ? `Không thể kết nối lõi AI chính (${backendError}); đã chuyển sang chế độ cân chỉnh dự phòng trên trình duyệt.`
+      : 'Đang sử dụng chế độ cân chỉnh nhanh trên trình duyệt (không dùng mô hình AI cục bộ).';
 
     return {
       mode,
+      sceneType: options?.sceneType ?? 'auto',
       analysis,
       originalScore: opt.originalScore,
       optimizedScore: opt.bestCandidate.score,
@@ -198,6 +206,14 @@ export class AutoDevelopEngine {
       candidatesTested: opt.candidates.length,
       elapsedMs: Math.round(performance.now() - t0),
       modelAvailability,
+      fallbackWarnings: [fallbackNote],
+      explanation: {
+        changesVi: opt.preservedOriginal ? ['Giữ nguyên ảnh gốc do chưa có phương án tốt hơn rõ rệt.'] : ['Đã điều chỉnh cân bằng ánh sáng và màu sắc cơ bản.'],
+        reasonVi: analysis.summaryVi,
+        affectedAreasVi: ['Ánh sáng tổng thể', 'Cân bằng màu sắc'],
+        preservedOriginal: opt.preservedOriginal,
+        fallbackNotesVi: [fallbackNote],
+      },
       recommendedEnhancements: {
         retinexformerLowLight: analysis.metrics.p50 < 0.25 || analysis.genre === 'low_light',
         restormerDenoise: analysis.metrics.noiseScore > 36,

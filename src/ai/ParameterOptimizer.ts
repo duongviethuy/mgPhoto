@@ -126,18 +126,8 @@ export class ParameterOptimizer {
     let engine: WebGLColorEngine | null = null;
     try {
       engine = new WebGLColorEngine(glCanvas);
-      // Upload low-res proxy image to offscreen WebGL2 texture
-      if (proxyImg instanceof HTMLImageElement) {
-        engine.uploadImage(proxyImg);
-      } else {
-        const tmpImg = new Image();
-        await new Promise<void>((resolve, reject) => {
-          tmpImg.onload = () => resolve();
-          tmpImg.onerror = () => reject(new Error('Proxy image decode failed'));
-          tmpImg.src = proxyImg.toDataURL('image/png');
-        });
-        engine.uploadImage(tmpImg);
-      }
+      // Upload low-res proxy image or canvas directly to WebGL2 texture (zero PNG encode/decode)
+      engine.uploadImage(proxyImg);
     } catch {
       engine = null;
     }

@@ -3,10 +3,30 @@ import { HSLChannel, XMPParams } from '../types';
 export type AutoDevelopMode =
   | 'auto'
   | 'natural'
+  | 'bright_clear'
+  | 'warm'
   | 'portrait'
   | 'landscape'
   | 'cinematic'
+  | 'preserve_original'
   | 'custom';
+
+export type AutoDevelopStyle =
+  | 'natural'
+  | 'bright_clear'
+  | 'warm'
+  | 'cinematic'
+  | 'preserve_original';
+
+export type AutoDevelopSceneType =
+  | 'auto'
+  | 'portrait'
+  | 'group_portrait'
+  | 'event'
+  | 'landscape'
+  | 'architecture'
+  | 'street'
+  | 'low_light';
 
 export type AutoDevelopQualityMode = 'quick' | 'balanced' | 'deep';
 
@@ -45,32 +65,39 @@ export const DEEP_AI_PRESET_META: Record<
   { label: string; description: string }
 > = {
   general_best: {
-    label: 'General Best Quality',
+    label: 'Cân bằng toàn diện',
     description:
-      'Cân bằng trọng số giữa kỹ thuật (MUSIQ), thẩm mỹ (CLIP-IQA+), màu tự nhiên, phơi sáng và bảo toàn chi tiết.',
+      'Cân bằng ánh sáng, màu sắc tự nhiên, độ tương phản và bảo toàn chi tiết cho đa số thể loại ảnh.',
   },
   portrait_quality: {
-    label: 'Portrait Quality',
+    label: 'Ưu tiên chân dung',
     description:
-      'Tăng trọng số cho độ chính xác tông da CIELAB và giữ sáng khuôn mặt, giảm nguy cơ gắt nét da.',
+      'Tập trung giữ màu da tự nhiên, sáng rõ khuôn mặt và tránh làm gắt chi tiết trên da.',
   },
   landscape_quality: {
-    label: 'Landscape Quality',
+    label: 'Ưu tiên phong cảnh',
     description:
-      'Ưu tiên dải động, tương phản micro-contrast, tách màu trời/cây và độ nét chi tiết phong cảnh.',
+      'Tăng chiều sâu ánh sáng, độ trong và tách biệt màu trời, cây xanh, kiến trúc.',
   },
   low_light_recovery: {
-    label: 'Low-Light Recovery',
+    label: 'Cứu sáng thiếu sáng',
     description:
-      'Ưu tiên kéo sáng vùng tối có kiểm soát và phạt nặng khuếch đại nhiễu ISO cao.',
+      'Kéo sáng vùng tối có kiểm soát và hạn chế làm lộ nhiễu hạt khi chụp ban đêm hoặc trong nhà.',
   },
 };
 
 export type PhotoGenre =
   | 'portrait'
+  | 'group_portrait'
   | 'backlit_portrait'
+  | 'portrait_landscape'
   | 'landscape'
+  | 'architecture'
+  | 'street'
   | 'low_light'
+  | 'night'
+  | 'stage'
+  | 'church_interior'
   | 'indoor_event'
   | 'general';
 
@@ -137,6 +164,8 @@ export interface SceneMetrics {
 export interface SceneAnalysis {
   genre: PhotoGenre;
   genreLabelVi: string;
+  sceneConfidence?: 'high' | 'medium' | 'low';
+  sceneConfidenceNoteVi?: string;
   lightingLabelVi: string;
   summaryVi: string;
   tags: string[];
@@ -225,9 +254,30 @@ export interface OptimizationCandidate {
   rejectedReason?: string;
 }
 
+export interface ModelDiagnosticItem {
+  filename: string;
+  role: string;
+  installed: boolean;
+  session_initialized: boolean;
+  warmed_up: boolean;
+  used_in_task: boolean;
+  actual_provider: string;
+  cpu_fallback: boolean;
+  last_error: string | null;
+}
+
+export interface AutoDevelopExplanation {
+  changesVi: string[];
+  reasonVi: string;
+  affectedAreasVi: string[];
+  preservedOriginal: boolean;
+  fallbackNotesVi: string[];
+}
+
 export interface AutoDevelopReport {
   image_path?: string;
   mode: AutoDevelopMode;
+  sceneType?: AutoDevelopSceneType;
   qualityMode?: AutoDevelopQualityMode;
   deepPreset?: DeepAIPresetId;
   analysis: SceneAnalysis;
@@ -245,6 +295,9 @@ export interface AutoDevelopReport {
   stopReason?: string;
   modelsUsed?: string[];
   providersUsed?: Record<string, string>;
+  modelDiagnostics?: ModelDiagnosticItem[];
+  explanation?: AutoDevelopExplanation;
+  fallbackWarnings?: string[];
   stageTimingsMs?: Record<string, number>;
   elapsedMs: number;
   modelAvailability: ModelAvailability;
