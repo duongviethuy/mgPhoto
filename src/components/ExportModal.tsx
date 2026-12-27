@@ -8,7 +8,6 @@ import {
   FolderOpen,
   Image as ImageIcon,
   SlidersHorizontal,
-  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -246,7 +245,7 @@ export const ExportModal: React.FC = () => {
           <div>
             <h2 className="text-sm font-bold text-[#F3F4F6]">Xuất ảnh (Độ phân giải gốc)</h2>
             <p className="text-[11px] text-[#9CA3AF]">
-              Áp toàn bộ chỉnh sửa màu, Preset và AI ra thư mục riêng — an toàn tuyệt đối cho ảnh gốc
+              Áp toàn bộ chỉnh sửa màu, bộ màu và AI ra thư mục riêng — an toàn tuyệt đối cho ảnh gốc
             </p>
           </div>
           <button
@@ -264,7 +263,7 @@ export const ExportModal: React.FC = () => {
           {/* Smart Export Presets */}
           <div className="space-y-1.5">
             <div className="flex items-center gap-1.5 font-semibold text-[#D1D5DB]">
-              <Sparkles className="w-3.5 h-3.5 text-[#60A5FA]" />
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[#60A5FA]" />
               <span>Cấu hình xuất nhanh</span>
             </div>
             <div className="grid grid-cols-3 gap-2">
@@ -447,11 +446,11 @@ export const ExportModal: React.FC = () => {
                   <ChevronRight className="w-4 h-4 text-[#9CA3AF]" />
                 )}
                 <SlidersHorizontal className="w-3.5 h-3.5 text-[#60A5FA]" />
-                <span>Cài đặt nâng cao (Đổi tên, Watermark, RAW, EXIF)</span>
+                <span>Cài đặt nâng cao (Đổi tên, Đóng dấu, RAW, EXIF)</span>
               </span>
               <span className="text-[10.5px] font-normal text-[#9CA3AF]">
                 {renameEnabled ? previewFilename : 'Giữ tên gốc'}
-                {watermark.mode !== 'none' ? ' • Có Watermark' : ''}
+                {watermark.mode !== 'none' ? ' • Có đóng dấu' : ''}
               </span>
             </button>
 

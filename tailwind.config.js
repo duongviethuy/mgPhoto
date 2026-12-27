@@ -17,6 +17,11 @@ export default {
           muted: 'var(--text-muted)',
           accent: 'var(--accent)',
           accentHover: 'var(--accent-hover)',
+          ai: 'var(--ai-accent)',
+          aiHover: 'var(--ai-accent-hover)',
+          success: 'var(--success)',
+          warning: 'var(--warning)',
+          error: 'var(--danger)',
         },
       },
       fontFamily: {

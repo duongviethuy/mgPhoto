@@ -2,7 +2,6 @@ import React, { useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
-  Columns2,
   Crop,
   Download,
   Folder,
@@ -14,7 +13,8 @@ import {
   PlusSquare,
   Redo2,
   ScanFace,
-  Settings,
+  Settings2,
+  SplitSquareHorizontal,
   Trash2,
   Undo2,
   X,
@@ -63,6 +63,7 @@ export const TopBar: React.FC = () => {
   const showToast = useAppStore((s) => s.showToast);
 
   const [albumMenuOpen, setAlbumMenuOpen] = useState(false);
+  const [confirmSyncAlbum, setConfirmSyncAlbum] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const openAlbumByPath = async (folder: string) => {
@@ -344,9 +345,9 @@ export const TopBar: React.FC = () => {
               ? 'bg-[#3B82F6] text-white shadow-sm'
               : 'bg-[#1E2530] hover:bg-[#262F3D] text-[#D1D5DB] border border-[#262E3D]'
           }`}
-          title="So sánh ảnh gốc và ảnh đã chỉnh bằng thanh kéo (Phím \ hoặc B)"
+          title="So sánh trực tiếp ảnh gốc và ảnh sau chỉnh sửa (Phím \ hoặc B)"
         >
-          <Columns2 className="w-3.5 h-3.5 shrink-0" />
+          <SplitSquareHorizontal className="w-3.5 h-3.5 shrink-0" />
           <span className="hidden xl:inline">So sánh</span>
         </button>
 
@@ -359,10 +360,10 @@ export const TopBar: React.FC = () => {
               ? 'bg-[#3B82F6] text-white shadow-sm'
               : 'bg-[#1E2530] hover:bg-[#262F3D] text-[#D1D5DB] border border-[#262E3D]'
           }`}
-          title="Cắt tỉ lệ khung hình và xoay ảnh với lưới bố cục (Phím C)"
+          title="Cắt tỉ lệ khung hình và xoay thẳng ảnh với lưới bố cục (Phím C)"
         >
           <Crop className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden xl:inline">Cắt</span>
+          <span className="hidden xl:inline">Cắt ảnh</span>
         </button>
 
         <div className="h-4 w-px bg-[#262E3D] mx-0.5 shrink-0" />
@@ -373,10 +374,10 @@ export const TopBar: React.FC = () => {
           onClick={() => setShowFaceBoxes(!showFaceBoxes)}
           className={`mg-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-35 ${
             showFaceBoxes && !manualFaceMode
-              ? 'bg-[#3B82F6] text-white shadow-sm'
+              ? 'bg-[#06B6D4] text-white shadow-sm'
               : 'bg-[#1E2530] hover:bg-[#262F3D] text-[#D1D5DB] border border-[#262E3D]'
           }`}
-          title="Hiển thị khung nhận diện khuôn mặt để chọn mặt cần làm đẹp AI"
+          title="Hiện khung nhận diện khuôn mặt để chọn từng người cần làm đẹp"
         >
           <ScanFace className="w-3.5 h-3.5 shrink-0" />
           <span className="hidden 2xl:inline">Khuôn mặt</span>
@@ -391,20 +392,21 @@ export const TopBar: React.FC = () => {
               ? 'bg-emerald-600 text-white shadow-sm'
               : 'bg-[#1E2530] hover:bg-[#262F3D] text-[#D1D5DB] border border-[#262E3D]'
           }`}
-          title="Kéo chuột khoanh thêm khuôn mặt thủ công khi AI bỏ sót"
+          title="Kéo chuột khoanh thêm khuôn mặt thủ công nếu nhận diện tự động bỏ sót"
         >
           <PlusSquare className="w-3.5 h-3.5 shrink-0" />
           <span className="hidden 2xl:inline">Khoanh mặt</span>
         </button>
 
         <button
-          disabled={photoCount === 0 || !activePhotoId}
-          onClick={syncActiveToAlbum}
+          disabled={photoCount <= 1 || !activePhotoId}
+          onClick={() => setConfirmSyncAlbum(true)}
           className="mg-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#1E3A5F]/60 hover:bg-[#1E3A5F] text-[#93C5FD] border border-[#3B82F6]/30 whitespace-nowrap shrink-0 disabled:opacity-35"
-          title="Áp đồng loạt màu sắc và thông số AI của ảnh hiện tại cho toàn bộ album"
+          title="Áp dụng toàn bộ màu sắc và thông số chỉnh sửa của ảnh hiện tại cho tất cả ảnh trong album (sẽ hỏi xác nhận trước)"
         >
           <Layers className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden xl:inline">Áp cả Album</span>
+          <span className="hidden xl:inline">Áp dụng cho toàn bộ album</span>
+          <span className="xl:hidden">Cả album</span>
         </button>
       </div>
 
@@ -436,14 +438,14 @@ export const TopBar: React.FC = () => {
                 ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
                 : 'bg-[#1E2530] text-[#9CA3AF] border-[#262E3D]'
             }`}
-            title={`ONNX Providers: ${gpuInfo.providers.join(', ')}`}
+            title={`Thiết bị xử lý: ${gpuInfo.device_label} • Nhà cung cấp khả dụng: ${gpuInfo.providers.join(', ') || 'CPU'}`}
           >
             <span
               className={`w-1.5 h-1.5 rounded-full ${
                 gpuInfo.cuda_available ? 'bg-emerald-400' : 'bg-[#6B7280]'
               }`}
             />
-            {gpuInfo.cuda_available ? 'GPU DirectX 12' : 'CPU'}
+            {gpuInfo.cuda_available ? 'Bộ xử lý đồ họa' : 'Chế độ CPU'}
           </span>
         )}
 
@@ -460,9 +462,9 @@ export const TopBar: React.FC = () => {
           onClick={() => setSettingsModalOpen(true)}
           aria-label="Cài đặt"
           className="mg-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1E2530] hover:bg-[#262F3D] text-[#D1D5DB] border border-[#262E3D] text-xs font-medium whitespace-nowrap shrink-0"
-          title="Cài đặt giao diện, không gian làm việc và mô hình AI cục bộ"
+          title="Cài đặt giao diện, không gian làm việc và chẩn đoán hệ thống"
         >
-          <Settings className="w-3.5 h-3.5 shrink-0" />
+          <Settings2 className="w-3.5 h-3.5 shrink-0" />
           <span className="hidden xl:inline">Cài đặt</span>
         </button>
 
@@ -476,6 +478,47 @@ export const TopBar: React.FC = () => {
           <span>Xuất ảnh</span>
         </button>
       </div>
+
+      {/* Confirmation dialog before applying edits to the entire album */}
+      {confirmSyncAlbum && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Xác nhận áp dụng cho toàn bộ album"
+          onClick={() => setConfirmSyncAlbum(false)}
+          className="mg-modal-backdrop fixed inset-0 z-50 bg-[var(--overlay-bg)] backdrop-blur-[2px] flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="mg-modal-panel bg-[#161B22] border border-[#364152] rounded-2xl shadow-2xl w-full max-w-[400px] p-5 space-y-3 text-xs text-[#F3F4F6]"
+          >
+            <h3 className="text-sm font-bold">Áp dụng cho toàn bộ album?</h3>
+            <p className="text-[#9CA3AF] leading-relaxed">
+              Thao tác này sẽ sao chép màu sắc, bộ màu và thông số chỉnh sửa của ảnh hiện tại sang toàn bộ{' '}
+              <b className="text-[#F3F4F6]">{photoCount} ảnh</b> trong album (giữ nguyên khung cắt và xoay riêng của từng ảnh).
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmSyncAlbum(false)}
+                className="mg-btn px-3.5 py-1.5 rounded-lg bg-[#1E2530] hover:bg-[#262F3D] border border-[#262E3D] text-[#D1D5DB] font-medium"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  syncActiveToAlbum();
+                  setConfirmSyncAlbum(false);
+                }}
+                className="mg-btn px-3.5 py-1.5 rounded-lg bg-[#3B82F6] hover:bg-[#2563EB] text-white font-semibold"
+              >
+                Áp dụng cho {photoCount} ảnh
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </header>
   );
 };

@@ -929,19 +929,19 @@ export const ImageViewport: React.FC = () => {
             </span>
           )}
           {aiBusy ? (
-            <span className="flex items-center gap-1 text-violet-400 font-medium shrink-0">
+            <span className="flex items-center gap-1 text-[#06B6D4] font-medium shrink-0">
               <Loader2 className="w-3 h-3 animate-spin" />
-              Đang tính AI GPU...
+              Đang xử lý AI...
             </span>
           ) : (
             <span className="flex items-center gap-1 text-emerald-400 font-semibold shrink-0">
               <Zap className="w-3 h-3" />
-              {gpuMs > 0 ? `${gpuMs} ms GPU` : 'WebGL2'}
+              {gpuMs > 0 ? `${gpuMs} ms` : 'Sẵn sàng'}
               {renderElapsedMs > 0 && needsBackendBase ? ` (AI ${renderElapsedMs} ms)` : ''}
             </span>
           )}
           <span className="hidden 2xl:inline text-[#6B7280] border-l border-[#262E3D] pl-2">
-            Ctrl + Cuộn: Zoom • Kéo: Di chuyển • Giữ Space: Xem gốc
+            Ctrl + Cuộn: Phóng to/thu nhỏ • Kéo: Di chuyển • Giữ Space: Xem ảnh gốc
           </span>
         </div>
 

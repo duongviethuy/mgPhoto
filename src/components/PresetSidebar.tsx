@@ -7,8 +7,8 @@ import {
   Clock,
   FolderSearch,
   Layers,
+  Palette,
   Search,
-  Sparkles,
   Star,
   Trash2,
   X,
@@ -71,7 +71,7 @@ export const PresetSidebar: React.FC = () => {
       : list;
 
     if (filterMode === 'recent') {
-      return filtered.length > 0 ? [['Dùng gần đây', filtered] as [string, PresetSummary[]]] : [];
+      return filtered.length > 0 ? [['Đã dùng gần đây', filtered] as [string, PresetSummary[]]] : [];
     }
 
     const map = new Map<string, PresetSummary[]>();
@@ -84,15 +84,15 @@ export const PresetSidebar: React.FC = () => {
   }, [presets, search, filterMode, favoriteSet, recentPresetIds]);
 
   const handleLoadPresetFolder = async () => {
-    const folder = await pickFolderDialog('Chọn thư mục chứa Preset Lightroom (.xmp)');
+    const folder = await pickFolderDialog('Chọn thư mục chứa bộ màu (.xmp)');
     if (!folder) return;
     setLoadingFolder(true);
     try {
       const res = await api.scanPresets(folder);
       setPresets(res.folder, res.presets);
-      showToast(`Đã nạp ${res.count} preset .xmp từ thư mục.`, 'success');
+      showToast(`Đã nạp ${res.count} bộ màu (.xmp) từ thư mục.`, 'success');
     } catch (err: any) {
-      showToast(`Không thể nạp preset: ${err.message || err}`, 'error');
+      showToast(`Không thể nạp bộ màu: ${err.message || err}`, 'error');
     } finally {
       setLoadingFolder(false);
     }
@@ -114,9 +114,9 @@ export const PresetSidebar: React.FC = () => {
       setCombos(res.combos);
       setComboName('');
       setSavingCombo(false);
-      showToast(`Đã lưu Combo "${res.combo.name}".`);
+      showToast(`Đã lưu bộ chỉnh sửa "${res.combo.name}".`, 'success');
     } catch (err: any) {
-      showToast(`Lỗi lưu Combo: ${err.message || err}`);
+      showToast(`Lỗi lưu bộ chỉnh sửa: ${err.message || err}`, 'error');
     }
   };
 
@@ -124,7 +124,7 @@ export const PresetSidebar: React.FC = () => {
     try {
       const res = await api.deleteCombo(id);
       setCombos(res.combos);
-      showToast('Đã xóa Combo.');
+      showToast('Đã xóa bộ chỉnh sửa.');
     } catch {
       // ignore
     }
@@ -143,7 +143,7 @@ export const PresetSidebar: React.FC = () => {
                 : 'text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-[#1E2530]'
             }`}
           >
-            Preset ({presets.length})
+            Bộ màu ({presets.length})
           </button>
           <button
             onClick={() => setTab('combo')}
@@ -153,7 +153,7 @@ export const PresetSidebar: React.FC = () => {
                 : 'text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-[#1E2530]'
             }`}
           >
-            Combo ({combos.length})
+            Bộ chỉnh sửa ({combos.length})
           </button>
         </div>
       </div>
@@ -165,11 +165,11 @@ export const PresetSidebar: React.FC = () => {
             <button
               onClick={handleLoadPresetFolder}
               className="mg-btn w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg border border-[#262E3D] bg-[#1E2530] hover:bg-[#262F3D] text-xs font-medium text-[#E5E7EB] whitespace-nowrap"
-              title="Chọn thư mục chứa các file .xmp preset màu Lightroom trên máy"
+              title="Chọn thư mục chứa các bộ màu (.xmp) trên máy tính của bạn"
             >
               <FolderSearch className="w-3.5 h-3.5 text-[#60A5FA] shrink-0" />
               <span className="truncate">
-                {presetFolder ? 'Đổi thư mục Preset' : 'Nạp thư mục Preset .xmp'}
+                {presetFolder ? 'Đổi thư mục bộ màu' : 'Chọn thư mục bộ màu (.xmp)'}
               </span>
             </button>
 
@@ -178,17 +178,17 @@ export const PresetSidebar: React.FC = () => {
               <input
                 id="preset-search-input"
                 name="preset-search-input"
-                aria-label="Tìm tên preset"
+                aria-label="Tìm tên bộ màu"
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Tìm tên hoặc nhóm preset..."
+                placeholder="Tìm tên hoặc nhóm bộ màu..."
                 className="w-full pl-8 pr-7 py-1.5 text-xs bg-[#0D1117] border border-[#262E3D] rounded-lg text-[#F3F4F6] placeholder-[#6B7280] focus:outline-none focus:border-[#3B82F6]"
               />
               {search && (
                 <button
                   type="button"
-                  aria-label="Xóa tìm kiếm preset"
+                  aria-label="Xóa tìm kiếm bộ màu"
                   onClick={() => setSearch('')}
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-[#6B7280] hover:text-[#F3F4F6]"
                 >
@@ -197,7 +197,7 @@ export const PresetSidebar: React.FC = () => {
               )}
             </div>
 
-            {/* Category Filter Pills: Tất cả / Yêu thích / Gần đây */}
+            {/* Category Filter Pills: Tất cả / Yêu thích / Đã dùng gần đây */}
             {presets.length > 0 && (
               <div className="grid grid-cols-3 gap-1 text-[10.5px] font-medium">
                 <button
@@ -217,10 +217,10 @@ export const PresetSidebar: React.FC = () => {
                       ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 font-semibold'
                       : 'bg-[#0D1117] text-[#9CA3AF] border-[#262E3D] hover:text-[#F3F4F6]'
                   }`}
-                  title="Lọc các preset bạn đã đánh dấu sao yêu thích"
+                  title="Lọc các bộ màu bạn đã đánh dấu yêu thích"
                 >
                   <Star className="w-2.5 h-2.5" />
-                  <span>({favoritePresetIds.length})</span>
+                  <span>Yêu thích ({favoritePresetIds.length})</span>
                 </button>
                 <button
                   onClick={() => setFilterMode('recent')}
@@ -229,7 +229,7 @@ export const PresetSidebar: React.FC = () => {
                       ? 'bg-[#1E3A5F]/70 text-[#93C5FD] border-[#3B82F6]/40 font-semibold'
                       : 'bg-[#0D1117] text-[#9CA3AF] border-[#262E3D] hover:text-[#F3F4F6]'
                   }`}
-                  title="Các preset vừa sử dụng gần đây"
+                  title="Các bộ màu bạn đã dùng gần đây"
                 >
                   <Clock className="w-2.5 h-2.5" />
                   <span>Gần đây</span>
@@ -239,11 +239,11 @@ export const PresetSidebar: React.FC = () => {
 
             {activePresetId && (
               <div className="flex items-center justify-between text-[11px] bg-[#1E3A5F]/50 border border-[#3B82F6]/30 text-[#93C5FD] px-2.5 py-1.5 rounded-lg">
-                <span className="truncate font-medium">Đang dùng: {activePresetName}</span>
+                <span className="truncate font-medium">Đang áp dụng: {activePresetName}</span>
                 <button
                   onClick={() => {
                     applyPresetToActive(null);
-                    showToast('Đã gỡ preset khỏi ảnh hiện tại.');
+                    showToast('Đã gỡ bộ màu khỏi ảnh hiện tại.');
                   }}
                   className="text-[11px] underline ml-2 shrink-0 hover:opacity-75"
                 >
@@ -273,17 +273,17 @@ export const PresetSidebar: React.FC = () => {
               <div className="text-center py-10 px-4 text-xs text-[#9CA3AF] space-y-2">
                 {presets.length === 0 ? (
                   <>
-                    <p>Chưa có preset nào được nạp.</p>
+                    <p>Chưa có bộ màu nào được nạp.</p>
                     <p className="text-[11px] text-[#6B7280]">
-                      Bấm <b className="text-[#D1D5DB]">Nạp thư mục Preset .xmp</b> để mở bộ màu Lightroom của bạn.
+                      Bấm <b className="text-[#D1D5DB]">Chọn thư mục bộ màu (.xmp)</b> để mở bộ màu của bạn.
                     </p>
                   </>
                 ) : filterMode === 'favorites' ? (
-                  <p>Chưa có preset yêu thích. Bấm biểu tượng ngôi sao trên preset để lưu nhanh.</p>
+                  <p>Chưa có bộ màu yêu thích. Bấm biểu tượng ngôi sao trên bộ màu để lưu nhanh.</p>
                 ) : filterMode === 'recent' ? (
-                  <p>Chưa có preset nào được dùng gần đây.</p>
+                  <p>Chưa có bộ màu nào được dùng gần đây.</p>
                 ) : (
-                  <p>Không tìm thấy preset phù hợp với “{search}”.</p>
+                  <p>Không tìm thấy bộ màu phù hợp với “{search}”.</p>
                 )}
               </div>
             ) : (
@@ -322,9 +322,9 @@ export const PresetSidebar: React.FC = () => {
                               onMouseLeave={() => setPreviewPreset(null)}
                               onClick={() => {
                                 applyPresetToActive(preset);
-                                showToast(`Đã áp preset "${preset.name}".`, 'success');
+                                showToast(`Đã áp dụng bộ màu "${preset.name}".`, 'success');
                               }}
-                              title={`${preset.name} • Nhóm: ${preset.group}${preset.grayscale ? ' • Đen trắng' : ''}${activePhoto ? ' — Rê chuột để xem trước, bấm để áp dụng' : ''}`}
+                              title={`${preset.name} • Nhóm: ${preset.group}${preset.grayscale ? ' • Đen trắng' : ''}${activePhoto ? ' — Di chuột để xem trước, bấm để áp dụng' : ''}`}
                               className={`group relative rounded-lg border overflow-hidden cursor-pointer transition-all duration-150 ${
                                 isSelected
                                   ? 'border-[#3B82F6] ring-1 ring-[#3B82F6]/40 bg-[#1E3A5F]/30'
@@ -373,13 +373,15 @@ export const PresetSidebar: React.FC = () => {
                                   <button
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      applyPresetToAlbum(preset);
+                                      if (window.confirm(`Áp dụng bộ màu "${preset.name}" cho toàn bộ ${photos.length} ảnh trong album?`)) {
+                                        applyPresetToAlbum(preset);
+                                      }
                                     }}
-                                    title={`Áp "${preset.name}" cho cả ${photos.length} ảnh`}
+                                    title={`Áp dụng bộ màu "${preset.name}" cho toàn bộ ${photos.length} ảnh`}
                                     className="opacity-0 group-hover:opacity-100 absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/80 hover:bg-[#3B82F6] text-white text-[10px] font-medium flex items-center gap-0.5 transition-opacity"
                                   >
                                     <Layers className="w-2.5 h-2.5" />
-                                    Cả album
+                                    Toàn bộ album
                                   </button>
                                 )}
                               </div>
@@ -387,7 +389,7 @@ export const PresetSidebar: React.FC = () => {
                                 <span className="truncate">{preset.name}</span>
                                 {preset.grayscale && (
                                   <span className="text-[9px] px-1 rounded bg-[#0D1117] text-[#9CA3AF] shrink-0">
-                                    B&amp;W
+                                    Đen trắng
                                   </span>
                                 )}
                               </div>
@@ -424,7 +426,7 @@ export const PresetSidebar: React.FC = () => {
                     onClick={handleSaveCombo}
                     className="flex-1 py-1 rounded-md bg-[#3B82F6] text-white text-xs font-medium hover:bg-[#2563EB]"
                   >
-                    Lưu Combo
+                    Lưu bộ chỉnh sửa
                   </button>
                   <button
                     onClick={() => setSavingCombo(false)}
@@ -441,7 +443,7 @@ export const PresetSidebar: React.FC = () => {
                 className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-[#1E3A5F]/50 hover:bg-[#1E3A5F] text-[#93C5FD] border border-[#3B82F6]/30 text-xs font-medium transition-colors disabled:opacity-35"
               >
                 <BookmarkPlus className="w-3.5 h-3.5" />
-                Lưu Combo từ ảnh hiện tại
+                Lưu bộ chỉnh sửa từ ảnh hiện tại
               </button>
             )}
           </div>
@@ -449,10 +451,10 @@ export const PresetSidebar: React.FC = () => {
           <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
             {combos.length === 0 ? (
               <div className="text-center py-10 px-3 text-xs text-[#9CA3AF] space-y-1.5">
-                <Sparkles className="w-5 h-5 mx-auto text-[#6B7280]" />
-                <p>Chưa có Combo nào.</p>
+                <Palette className="w-5 h-5 mx-auto text-[#6B7280]" />
+                <p>Chưa có bộ chỉnh sửa nào.</p>
                 <p className="text-[11px] text-[#6B7280]">
-                  Kết hợp Preset màu .xmp + Làm đẹp AI rồi lưu lại để dùng 1 chạm cho các album sau!
+                  Kết hợp bộ màu (.xmp) và các thông số chỉnh sửa rồi lưu lại để áp dụng nhanh cho những album sau.
                 </p>
               </div>
             ) : (
@@ -468,10 +470,10 @@ export const PresetSidebar: React.FC = () => {
                         {combo.name}
                       </div>
                       <div className="text-[11px] text-[#9CA3AF] truncate">
-                        Màu: {combo.preset_name || 'Gốc'}
-                        {combo.beauty.enabled ? ' • Làm đẹp AI' : ''}
+                        Bộ màu: {combo.preset_name || 'Ảnh gốc'}
+                        {combo.beauty.enabled ? ' • Làm đẹp chân dung' : ''}
                         {combo.enhance.denoise > 0 || combo.enhance.face_restore > 0
-                          ? ' • Khử nhiễu/Nét'
+                          ? ' • Khử nhiễu / Phục hồi nét'
                           : ''}
                       </div>
                     </div>
@@ -481,7 +483,7 @@ export const PresetSidebar: React.FC = () => {
                         handleDeleteCombo(combo.id);
                       }}
                       className="p-1 text-[#6B7280] hover:text-red-400 rounded"
-                      title="Xóa Combo"
+                      title="Xóa bộ chỉnh sửa"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -490,12 +492,14 @@ export const PresetSidebar: React.FC = () => {
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
-                        applyComboToAlbum(combo);
+                        if (window.confirm(`Áp dụng bộ chỉnh sửa "${combo.name}" cho toàn bộ ${photos.length} ảnh trong album?`)) {
+                          applyComboToAlbum(combo);
+                        }
                       }}
                       className="w-full py-1 rounded bg-[#0D1117] hover:bg-[#1E3A5F]/60 border border-[#262E3D] hover:border-[#3B82F6]/40 text-[11px] font-medium text-[#60A5FA] flex items-center justify-center gap-1"
                     >
                       <Layers className="w-3 h-3" />
-                      Áp cho cả Album ({photos.length} ảnh)
+                      Áp dụng cho toàn bộ album ({photos.length} ảnh)
                     </button>
                   )}
                 </div>

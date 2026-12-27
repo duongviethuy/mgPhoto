@@ -215,8 +215,8 @@ export default function App() {
           </div>
         </div>
         <div className="flex items-center gap-2 text-xs text-slate-400">
-          <Loader2 className="w-4 h-4 text-[#3B82F6] animate-spin" />
-          <span>Đang khởi động lõi xử lý RAW, XMP &amp; Deep AI Local...</span>
+          <Loader2 className="w-4 h-4 text-[#06B6D4] animate-spin" />
+          <span>Đang khởi động lõi xử lý ảnh và AI cục bộ...</span>
         </div>
       </div>
     );
@@ -382,7 +382,7 @@ export default function App() {
             <div className="px-5 py-3.5 border-b border-[#262E3D] flex items-center justify-between">
               <div>
                 <h2 className="text-sm font-bold">Phím tắt chỉnh sửa nhanh</h2>
-                <p className="text-[11px] text-[#9CA3AF]">Thao tác mượt mà như Lightroom Classic</p>
+                <p className="text-[11px] text-[#9CA3AF]">Các phím tắt thông dụng giúp thao tác nhanh hơn</p>
               </div>
               <button
                 aria-label="Đóng"
@@ -396,16 +396,16 @@ export default function App() {
               {[
                 ['Space (giữ)', 'Xem ảnh gốc nhanh'],
                 ['\\ hoặc B', 'Bật/tắt So sánh Trước/Sau'],
-                ['C', 'Bật/tắt công cụ Cắt & Xoay'],
+                ['C', 'Bật/tắt công cụ Cắt ảnh & Xoay'],
                 ['Ctrl + Cuộn', 'Phóng to / Thu nhỏ tại con trỏ'],
                 ['0', 'Vừa khung hình'],
                 ['Nhấp đúp ảnh', 'Phóng to 220% / Vừa khung'],
                 ['← / →', 'Chuyển ảnh trước / sau'],
-                ['Home / End', 'Về ảnh đầu / cuối Album'],
+                ['Home / End', 'Về ảnh đầu / cuối album'],
                 ['Ctrl + Z / Y', 'Hoàn tác / Làm lại'],
                 ['Ctrl + C / V', 'Sao chép / Dán chỉnh sửa'],
                 ['Ctrl + A', 'Chọn toàn bộ ảnh'],
-                ['Del', 'Loại ảnh khỏi danh sách'],
+                ['Del', 'Gỡ ảnh khỏi album (không xóa tệp gốc)'],
               ].map(([k, desc]) => (
                 <div key={k} className="flex items-center justify-between gap-2 py-1 border-b border-[#262E3D]/60">
                   <span className="text-[#9CA3AF]">{desc}</span>

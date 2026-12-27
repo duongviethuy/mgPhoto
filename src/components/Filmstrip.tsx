@@ -1,18 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   Check,
-  CheckCircle2,
   CheckSquare,
   ChevronDown,
   Clipboard,
   ClipboardPaste,
   Layers,
   RotateCcw,
-  ScanSearch,
-  Sliders,
-  Sparkles,
+  SlidersHorizontal,
   Trash2,
+  WandSparkles,
 } from 'lucide-react';
 import { AutoDevelopEngine } from '../ai/AutoDevelopEngine';
 import { api } from '../api/client';
@@ -406,7 +403,7 @@ export const Filmstrip: React.FC = () => {
           <span className="hidden 2xl:inline text-[10px] text-[#6B7280] truncate">
             {sweepMode
               ? 'Kéo chuột qua dải ảnh để quét chọn • Esc để thoát'
-              : 'Del: Xóa • Ctrl+A: Chọn hết • Ctrl+C/V: Chép/Dán • Chuột phải: Menu'}
+              : 'Del: Gỡ khỏi album • Ctrl+A: Chọn hết • Ctrl+C/V: Chép/Dán • Chuột phải: Tùy chọn'}
           </span>
         </div>
 
@@ -460,12 +457,12 @@ export const Filmstrip: React.FC = () => {
                   <div className="space-y-1.5 text-[11px]">
                     {(
                       [
-                        ['preset', 'Preset màu & Cường độ'],
-                        ['toneColor', 'Ánh sáng, Cân bằng trắng & Màu'],
-                        ['hslGrading', 'Bộ trộn màu HSL & Phân màu'],
-                        ['detail', 'Chi tiết, Độ nét & Vignette'],
-                        ['beauty', 'Làm đẹp chân dung AI'],
-                        ['enhance', 'Khử nhiễu & Phục hồi AI'],
+                        ['preset', 'Bộ màu & Cường độ'],
+                        ['toneColor', 'Ánh sáng, Cân bằng trắng & Màu sắc'],
+                        ['hslGrading', 'Điều chỉnh màu & Phân màu'],
+                        ['detail', 'Chi tiết, Độ nét & Tối 4 góc'],
+                        ['beauty', 'Làm đẹp chân dung'],
+                        ['enhance', 'Khử nhiễu & Phục hồi khuôn mặt'],
                       ] as Array<[keyof PasteCategories, string]>
                     ).map(([k, lbl]) => (
                       <label
@@ -503,9 +500,9 @@ export const Filmstrip: React.FC = () => {
           <button
             disabled={selectedPhotoIds.length === 0}
             onClick={removeSelectedPhotos}
-            aria-label="Loại ảnh đang chọn"
+            aria-label="Gỡ ảnh đang chọn khỏi album"
             className="mg-btn flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-red-500/15 text-[#6B7280] hover:text-red-400 disabled:opacity-35"
-            title="Loại ảnh đang chọn khỏi danh sách review (không xóa file gốc trên máy)"
+            title="Gỡ ảnh đang chọn khỏi album hiện tại (tệp ảnh gốc trên máy tính vẫn được giữ nguyên)"
           >
             <Trash2 className="w-3 h-3" />
           </button>
@@ -608,7 +605,7 @@ export const Filmstrip: React.FC = () => {
                     ? 'border-[#60A5FA] ring-1 ring-[#60A5FA]/40'
                     : 'border-[#262E3D] hover:border-[#4B5563]'
                 } ${draggedId === photo.id ? 'opacity-45' : ''}`}
-                title={`${idx + 1}. ${photo.name}${isEdited ? ' • Đã chỉnh sửa' : ''}${isAnalyzed || hasAI ? ' • Có AI' : ''}${isExported ? ' • Đã xuất' : ''}${isExportFailed ? ' • Xuất lỗi' : ''}`}
+                title={`${idx + 1}. ${photo.name}${photo.is_raw ? ' • Ảnh RAW' : ''}${isEdited ? (edit?.preset_name ? ` • Đã chỉnh (Bộ màu: ${edit.preset_name})` : ' • Đã chỉnh sửa') : ''}${isAnalyzed || hasAI ? ' • Đã cân chỉnh tự động' : ''}${isExported ? ' • Đã xuất ảnh' : ''}${isExportFailed ? ' • Xuất ảnh gặp lỗi' : ''}`}
               >
                 <img
                   src={api.thumbUrl(photo.path, 180)}
@@ -620,16 +617,13 @@ export const Filmstrip: React.FC = () => {
                   className="w-full h-full object-cover pointer-events-none"
                 />
 
-                {/* Index, Multi-select & RAW Badge */}
+                {/* Simplified Overlays: Active/Multi-select + RAW State */}
                 <div className="absolute top-1 left-1 flex items-center gap-0.5 pointer-events-none">
                   {selectedPhotoIds.length > 1 && isSelected && (
                     <span className="w-3.5 h-3.5 rounded bg-[#3B82F6] text-white flex items-center justify-center shadow">
                       <Check className="w-2.5 h-2.5" />
                     </span>
                   )}
-                  <span className="px-1 py-[0.5px] rounded bg-black/60 text-white text-[9px] font-semibold tabular-nums">
-                    {idx + 1}
-                  </span>
                   {photo.is_raw && (
                     <span className="px-1 py-[0.5px] rounded bg-amber-500/90 text-white text-[9px] font-bold">
                       RAW
@@ -637,41 +631,18 @@ export const Filmstrip: React.FC = () => {
                   )}
                 </div>
 
-                {/* Status Badges: Edited, AI, Exported, Failed (shape + icon + color) */}
-                <div className="absolute top-1 right-1 flex items-center gap-0.5 pointer-events-none">
-                  {isExportFailed && (
+                {/* Simplified Status Badge: Edited state only (secondary states moved into tooltip) */}
+                {(isEdited || isAnalyzed || hasAI) && (
+                  <div className="absolute top-1 right-1 pointer-events-none">
                     <span
-                      className="w-3.5 h-3.5 rounded-full bg-red-600 text-white flex items-center justify-center shadow"
-                      title="Xuất ảnh gặp lỗi"
+                      className={`w-3.5 h-3.5 rounded-full text-white flex items-center justify-center shadow ${
+                        isAnalyzed || hasAI ? 'bg-[#06B6D4]' : 'bg-[#3B82F6]'
+                      }`}
                     >
-                      <AlertTriangle className="w-2 h-2" />
+                      <SlidersHorizontal className="w-2 h-2" />
                     </span>
-                  )}
-                  {isExported && !isExportFailed && (
-                    <span
-                      className="w-3.5 h-3.5 rounded-full bg-emerald-600 text-white flex items-center justify-center shadow"
-                      title="Đã xuất ảnh thành công"
-                    >
-                      <CheckCircle2 className="w-2.5 h-2.5" />
-                    </span>
-                  )}
-                  {isEdited && (
-                    <span
-                      className="w-3.5 h-3.5 rounded-full bg-[#2563EB] text-white flex items-center justify-center shadow"
-                      title={edit?.preset_name ? `Đã chỉnh • Preset: ${edit.preset_name}` : 'Đã chỉnh sửa'}
-                    >
-                      <Sliders className="w-2 h-2" />
-                    </span>
-                  )}
-                  {(isAnalyzed || hasAI) && (
-                    <span
-                      className="w-3.5 h-3.5 rounded-full bg-violet-600 text-white flex items-center justify-center shadow"
-                      title="Đã xử lý AI"
-                    >
-                      <Sparkles className="w-2 h-2" />
-                    </span>
-                  )}
-                </div>
+                  </div>
+                )}
 
                 <div className="absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/70 to-transparent px-1 py-0.5 text-[9px] text-white truncate pointer-events-none">
                   {photo.name}
@@ -735,17 +706,17 @@ export const Filmstrip: React.FC = () => {
             onClick={() => {
               if (selectedPhotoIds.length > 1) {
                 syncActiveToSelected();
-              } else {
+              } else if (window.confirm(`Áp dụng thông số chỉnh sửa của ảnh hiện tại cho toàn bộ ${photos.length} ảnh trong album?`)) {
                 syncActiveToAlbum();
               }
               setContextMenu(null);
             }}
             className="w-full px-3 py-1.5 text-left hover:bg-[#1E2530] flex items-center gap-2"
           >
-            <Layers className="w-3.5 h-3.5 text-indigo-400" />
+            <Layers className="w-3.5 h-3.5 text-[#3B82F6]" />
             {selectedPhotoIds.length > 1
-              ? `Đồng bộ cho ${selectedPhotoIds.length} ảnh chọn`
-              : `Đồng bộ cho cả Album (${photos.length})`}
+              ? `Áp dụng cho ${selectedPhotoIds.length} ảnh đang chọn`
+              : `Áp dụng cho toàn bộ album (${photos.length})`}
           </button>
 
           <div className="my-1 border-t border-[#262E3D]" />
@@ -757,21 +728,23 @@ export const Filmstrip: React.FC = () => {
               try {
                 const report = await AutoDevelopEngine.run(api.originalUrl(photoPath, 600), 'auto', {
                   imagePath: photoPath,
+                  qualityMode: 'balanced',
                 });
                 applyAutoDevelopReport(photoId, report, 100);
                 showToast(
                   report.preservedOriginal
-                    ? 'Ảnh đã cân bằng tối ưu — giữ nguyên gốc.'
-                    : `AI Auto-Develop: ${report.originalScore.total} → ${report.optimizedScore.total} điểm (${report.elapsedMs} ms)`
+                    ? 'Ảnh đã cân bằng tốt — giữ nguyên ảnh gốc.'
+                    : `Đã tự động cân chỉnh ảnh (${Math.round(report.elapsedMs)} ms).`,
+                  'success'
                 );
               } catch (err: any) {
-                showToast(`Lỗi phân tích AI: ${err.message || err}`);
+                showToast(`Lỗi tự động cân chỉnh: ${err.message || err}`, 'error');
               }
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-violet-500/15 text-violet-300 font-medium flex items-center gap-2"
+            className="w-full px-3 py-1.5 text-left hover:bg-[#06B6D4]/15 text-[#22D3EE] font-medium flex items-center gap-2"
           >
-            <ScanSearch className="w-3.5 h-3.5 text-violet-400" />
-            Phân tích & Cân màu AI ảnh này
+            <WandSparkles className="w-3.5 h-3.5 text-[#06B6D4]" />
+            Tự động cân chỉnh ảnh này
           </button>
 
           <button
@@ -793,10 +766,11 @@ export const Filmstrip: React.FC = () => {
               setContextMenu(null);
             }}
             className="w-full px-3 py-1.5 text-left hover:bg-red-500/15 text-red-400 font-medium flex items-center justify-between"
+            title="Chỉ gỡ khỏi album đang mở, không xóa tệp ảnh gốc trên máy tính"
           >
             <span className="flex items-center gap-2">
               <Trash2 className="w-3.5 h-3.5" />
-              Xóa khỏi danh sách ({selectedPhotoIds.length})
+              Gỡ khỏi album ({selectedPhotoIds.length})
             </span>
             <span className="text-[10px] text-red-400/70">Del</span>
           </button>
