@@ -298,6 +298,7 @@ class AnalyzeBatchRequest(BaseModel):
 class AutoDevelopRequest(BaseModel):
     image_path: str
     mode: str = "auto"
+    scene_type: str = "auto"
     custom_prefs: Optional[Dict[str, float]] = None
     weights: Optional[Dict[str, float]] = None
     reference_path: Optional[str] = None
@@ -316,6 +317,7 @@ class AutoDevelopRequest(BaseModel):
 class AutoDevelopBatchRequest(BaseModel):
     image_paths: List[str]
     mode: str = "auto"
+    scene_type: str = "auto"
     custom_prefs: Optional[Dict[str, float]] = None
     reference_path: Optional[str] = None
     base_xmp_by_path: Optional[Dict[str, Dict[str, Any]]] = None
@@ -924,6 +926,17 @@ async def api_ai_models_health():
     return model_manager.get_runtime_health()
 
 
+@app.get("/api/ai/diagnostics")
+async def api_ai_diagnostics():
+    """Authoritative backend AI diagnostics distinguishing installed, initialized, warmed up, and actual providers."""
+    return {
+        "gpu": model_manager.get_gpu_info(),
+        "models": model_manager.get_truthful_diagnostics(),
+        "availability": neural_auto_develop.get_model_availability(),
+        "health": model_manager.get_runtime_health(),
+    }
+
+
 @app.post("/api/ai/models/{filename}/warmup")
 async def api_ai_model_warmup(filename: str):
     return await scheduler.run_gpu(model_manager.warmup_model, filename)
@@ -996,6 +1009,7 @@ async def api_auto_develop(req: AutoDevelopRequest):
             req.weights,
             req.reference_path,
             req.fast_batch,
+            scene_type=req.scene_type,
             quality_mode=req.quality_mode,
             deep_preset=req.deep_preset,
             max_candidates=req.max_candidates,
@@ -1038,6 +1052,7 @@ async def api_auto_develop_batch(req: AutoDevelopBatchRequest):
             reference_path=req.reference_path,
             base_xmp_by_path=req.base_xmp_by_path,
             on_event=broadcast_event,
+            scene_type=req.scene_type,
             quality_mode=req.quality_mode,
             deep_preset=req.deep_preset,
             max_candidates=req.max_candidates,
@@ -1099,6 +1114,7 @@ async def api_start_auto_develop_batch(req: AutoDevelopBatchRequest):
             reference_path=req.reference_path,
             base_xmp_by_path=req.base_xmp_by_path,
             on_event=broadcast_event,
+            scene_type=req.scene_type,
             quality_mode=req.quality_mode,
             deep_preset=req.deep_preset,
             max_candidates=req.max_candidates,

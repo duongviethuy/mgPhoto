@@ -295,6 +295,7 @@ class ModelManager:
         self._consecutive_gpu_failures = 0
         self._reevaluation_recommended = False
         self._runtime_cpu_fallbacks: set[str] = set()
+        self._last_errors: Dict[str, str] = {}
         self._active_models: Dict[str, str] = self._load_prefs()
 
     def _load_prefs(self) -> Dict[str, str]:
@@ -495,10 +496,11 @@ class ModelManager:
             fell_back = False
             try:
                 sess = ort.InferenceSession(str(path), sess_options=sess_opts, providers=chosen)
-            except Exception:
+            except Exception as init_exc:
                 fell_back = want_gpu and len(chosen) > 1
                 if fell_back:
                     self._fallback_count += 1
+                    self._last_errors[filename] = f"GPU init fallback: {init_exc}"
                 cpu_opts = ort.SessionOptions()
                 cpu_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
                 sess = ort.InferenceSession(
@@ -562,6 +564,7 @@ class ModelManager:
                 self._runtime_cpu_fallbacks.add(filename)
                 self._fallback_count += 1
                 self._consecutive_gpu_failures += 1
+                self._last_errors[filename] = f"GPU runtime fallback: {exc}"
                 if self._consecutive_gpu_failures >= 2:
                     self._reevaluation_recommended = True
                     try:
@@ -586,8 +589,56 @@ class ModelManager:
                 meta = self._session_meta.get(key)
                 if meta is not None:
                     return str(meta.get("active_provider", "CPUExecutionProvider"))
-        policy = MODEL_PROVIDER_POLICY.get(filename, "directml")
-        return "CPUExecutionProvider" if policy == "cpu" else "unloaded"
+        return "unloaded"
+
+    def is_session_initialized(self, filename: str) -> bool:
+        with self._lock:
+            return filename in self._sessions or f"{filename}:cpu" in self._sessions
+
+    def get_truthful_diagnostics(self, used_models: Optional[set[str]] = None) -> List[Dict[str, Any]]:
+        """Authoritative per-model diagnostics distinguishing installed vs initialized vs warmed up vs active provider."""
+        role_map = {
+            "musiq_model.onnx": "Đánh giá chất lượng kỹ thuật",
+            "clipiqa_model.onnx": "Đánh giá thẩm mỹ",
+            "zero_dce.onnx": "Phân tích cứu sáng thiếu sáng",
+            "resnet34_v2.onnx": "Tách vùng da khuôn mặt",
+            "retinaface_10g.onnx": "Nhận diện khuôn mặt chính",
+            "yoloface_8n.onnx": "Nhận diện khuôn mặt bổ sung",
+            "restoreformer_plus_plus.onnx": "Phục hồi chi tiết khuôn mặt",
+            "codeformer.onnx": "Phục hồi khuôn mặt mờ nặng",
+            "NAFNet-SIDD-width64.onnx": "Khử nhiễu cảm biến",
+            "restormer.onnx": "Khử nhiễu bảo toàn chi tiết",
+            "retinexformer.onnx": "Cân sáng ảnh tối",
+        }
+        used = used_models or set()
+        items: List[Dict[str, Any]] = []
+        with self._lock:
+            for fn, role in role_map.items():
+                p = self.get_model_path(fn)
+                min_bytes = 20_000 if fn == "zero_dce.onnx" else 50_000
+                installed = p.exists() and p.stat().st_size >= min_bytes
+                meta = self._session_meta.get(fn) or self._session_meta.get(f"{fn}:cpu")
+                initialized = meta is not None
+                actual_provider = str(meta.get("active_provider", "unloaded")) if meta else "unloaded"
+                policy = MODEL_PROVIDER_POLICY.get(fn, "directml")
+                cpu_fallback = bool(
+                    fn in self._runtime_cpu_fallbacks
+                    or (policy != "cpu" and initialized and actual_provider == "CPUExecutionProvider")
+                )
+                items.append(
+                    {
+                        "filename": fn,
+                        "role": role,
+                        "installed": installed,
+                        "session_initialized": initialized,
+                        "warmed_up": bool(meta.get("warmed_up", False)) if meta else False,
+                        "used_in_task": fn in used,
+                        "actual_provider": actual_provider,
+                        "cpu_fallback": cpu_fallback,
+                        "last_error": self._last_errors.get(fn),
+                    }
+                )
+        return items
 
     def record_inference(self, filename: str, elapsed_ms: float) -> None:
         with self._lock:

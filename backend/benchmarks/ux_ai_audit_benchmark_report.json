@@ -1,0 +1,842 @@
+{
+  "hardware_gpu": {
+    "onnxruntime_installed": true,
+    "cuda_available": true,
+    "dml_available": true,
+    "providers": [
+      "DmlExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "device_label": "DirectX 12 GPU (DirectML — Mọi dòng máy)",
+    "loaded_sessions": {},
+    "cpu_fallback_count": 0
+  },
+  "initial_rss_mb": 138.7,
+  "single_photo": {
+    "quick": {
+      "count": 8,
+      "median_ms": 281.1,
+      "p95_ms": 649.0,
+      "peak_rss_mb": 910.9,
+      "items": [
+        {
+          "id": "real_church_event_0638",
+          "genre": "group_portrait",
+          "genre_vi": "Chân dung nhóm (4 người)",
+          "scene_confidence": "high",
+          "face_count": 4,
+          "orig_score": 85.9,
+          "opt_score": 89.4,
+          "improvement": 3.5,
+          "preserved_original": false,
+          "candidates_tested": 2,
+          "inference_count": 0,
+          "elapsed_ms": 145.4,
+          "stage_timings_ms": {
+            "understanding_ms": 1.6,
+            "candidate_generation_ms": 0.8,
+            "perceptual_evaluation_ms": 142.1,
+            "refinement_ms": 0.0,
+            "validation_ms": 0.0
+          },
+          "providers_used": {
+            "retinaface_10g.onnx": "DmlExecutionProvider",
+            "yoloface_8n.onnx": "DmlExecutionProvider",
+            "resnet34_v2.onnx": "DmlExecutionProvider"
+          },
+          "applied_ev": 0.05,
+          "applied_temp": 6.1
+        },
+        {
+          "id": "real_event_0657",
+          "genre": "portrait",
+          "genre_vi": "Chân dung",
+          "scene_confidence": "high",
+          "face_count": 1,
+          "orig_score": 73.9,
+          "opt_score": 82.6,
+          "improvement": 8.7,
+          "preserved_original": false,
+          "candidates_tested": 2,
+          "inference_count": 0,
+          "elapsed_ms": 649.0,
+          "stage_timings_ms": {
+            "understanding_ms": 515.6,
+            "candidate_generation_ms": 0.5,
+            "perceptual_evaluation_ms": 131.9,
+            "refinement_ms": 0.0,
+            "validation_ms": 0.0
+          },
+          "providers_used": {
+            "retinaface_10g.onnx": "DmlExecutionProvider",
+            "yoloface_8n.onnx": "DmlExecutionProvider",
+            "resnet34_v2.onnx": "DmlExecutionProvider"
+          },
+          "applied_ev": -0.14,
+          "applied_temp": 4.1
+        },
+        {
+          "id": "synthetic_church_interior",
+          "genre": "church_interior",
+          "genre_vi": "Nội thất ấm / Kiến trúc trong nhà",
+          "scene_confidence": "high",
+          "face_count": 0,
+          "orig_score": 56.5,
+          "opt_score": 59.9,
+          "improvement": 3.4,
+          "preserved_original": false,
+          "candidates_tested": 2,
+          "inference_count": 0,
+          "elapsed_ms": 312.1,
+          "stage_timings_ms": {
+            "understanding_ms": 128.9,
+            "candidate_generation_ms": 21.3,
+            "perceptual_evaluation_ms": 160.7,
+            "refinement_ms": 0.0,
+            "validation_ms": 0.0
+          },
+          "providers_used": {},
+          "applied_ev": 0.37,
+          "applied_temp": -3.0
+        },
+        {
+          "id": "synthetic_stage_spotlight",
+          "genre": "stage",
+          "genre_vi": "Ảnh sân khấu / Ánh sáng tương phản mạnh",
+          "scene_confidence": "high",
+          "face_count": 0,
+          "orig_score": 65.7,
+          "opt_score": 74.5,
+          "improvement": 8.8,
+          "preserved_original": false,
+          "candidates_tested": 2,
+          "inference_count": 0,
+          "elapsed_ms": 267.5,
+          "stage_timings_ms": {
+            "understanding_ms": 124.4,
+            "candidate_generation_ms": 4.2,
+            "perceptual_evaluation_ms": 138.0,
+            "refinement_ms": 0.0,
+            "validation_ms": 0.0
+          },
+          "providers_used": {},
+          "applied_ev": 0.93,
+          "applied_temp": -4.2
+        },
+        {
+          "id": "synthetic_landscape",
+          "genre": "landscape",
+          "genre_vi": "Phong cảnh / Ngoại cảnh",
+          "scene_confidence": "high",
+          "face_count": 0,
+          "orig_score": 29.3,
+          "opt_score": 29.3,
+          "improvement": 0.0,
+          "preserved_original": true,
+          "candidates_tested": 2,
+          "inference_count": 0,
+          "elapsed_ms": 292.5,
+          "stage_timings_ms": {
+            "understanding_ms": 134.9,
+            "candidate_generation_ms": 0.5,
+            "perceptual_evaluation_ms": 156.0,
+            "refinement_ms": 0.0,
+            "validation_ms": 0.0
+          },
+          "providers_used": {},
+          "applied_ev": 0.0,
+          "applied_temp": 0.0
+        },
+        {
+          "id": "synthetic_architecture",
+          "genre": "architecture",
+          "genre_vi": "Kiến trúc",
+          "scene_confidence": "medium",
+          "face_count": 0,
+          "orig_score": 57.5,
+          "opt_score": 64.5,
+          "improvement": 7.0,
+          "preserved_original": false,
+          "candidates_tested": 2,
+          "inference_count": 0,
+          "elapsed_ms": 256.1,
+          "stage_timings_ms": {
+            "understanding_ms": 125.2,
+            "candidate_generation_ms": 0.5,
+            "perceptual_evaluation_ms": 129.5,
+            "refinement_ms": 0.0,
+            "validation_ms": 0.0
+          },
+          "providers_used": {},
+          "applied_ev": -0.17,
+          "applied_temp": 5.2
+        },
+        {
+          "id": "synthetic_night_lowlight",
+          "genre": "low_light",
+          "genre_vi": "Ảnh thiếu sáng / Ban đêm",
+          "scene_confidence": "high",
+          "face_count": 0,
+          "orig_score": 38.0,
+          "opt_score": 41.6,
+          "improvement": 3.6,
+          "preserved_original": false,
+          "candidates_tested": 2,
+          "inference_count": 0,
+          "elapsed_ms": 295.8,
+          "stage_timings_ms": {
+            "understanding_ms": 135.8,
+            "candidate_generation_ms": 3.5,
+            "perceptual_evaluation_ms": 154.5,
+            "refinement_ms": 0.0,
+            "validation_ms": 0.0
+          },
+          "providers_used": {},
+          "applied_ev": 1.13,
+          "applied_temp": -6.1
+        },
+        {
+          "id": "synthetic_hdr_scene",
+          "genre": "architecture",
+          "genre_vi": "Kiến trúc",
+          "scene_confidence": "medium",
+          "face_count": 0,
+          "orig_score": 73.6,
+          "opt_score": 80.4,
+          "improvement": 6.8,
+          "preserved_original": false,
+          "candidates_tested": 2,
+          "inference_count": 0,
+          "elapsed_ms": 269.8,
+          "stage_timings_ms": {
+            "understanding_ms": 140.5,
+            "candidate_generation_ms": 0.5,
+            "perceptual_evaluation_ms": 127.9,
+            "refinement_ms": 0.0,
+            "validation_ms": 0.0
+          },
+          "providers_used": {},
+          "applied_ev": -0.06,
+          "applied_temp": 2.3
+        }
+      ]
+    },
+    "balanced": {
+      "count": 8,
+      "median_ms": 1372.2,
+      "p95_ms": 1681.9,
+      "peak_rss_mb": 910.9,
+      "items": [
+        {
+          "id": "real_church_event_0638",
+          "genre": "group_portrait",
+          "genre_vi": "Chân dung nhóm (4 người)",
+          "scene_confidence": "high",
+          "face_count": 4,
+          "orig_score": 78.0,
+          "opt_score": 89.0,
+          "improvement": 11.0,
+          "preserved_original": false,
+          "candidates_tested": 8,
+          "inference_count": 6,
+          "elapsed_ms": 1344.0,
+          "stage_timings_ms": {
+            "understanding_ms": 78.0,
+            "candidate_generation_ms": 2.9,
+            "perceptual_evaluation_ms": 673.5,
+            "refinement_ms": 588.3,
+            "validation_ms": 0.0
+          },
+          "providers_used": {
+            "retinaface_10g.onnx": "DmlExecutionProvider",
+            "yoloface_8n.onnx": "DmlExecutionProvider",
+            "resnet34_v2.onnx": "DmlExecutionProvider",
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "applied_ev": -0.07,
+          "applied_temp": 5.9
+        },
+        {
+          "id": "real_event_0657",
+          "genre": "portrait",
+          "genre_vi": "Chân dung",
+          "scene_confidence": "high",
+          "face_count": 1,
+          "orig_score": 70.1,
+          "opt_score": 82.0,
+          "improvement": 11.9,
+          "preserved_original": false,
+          "candidates_tested": 8,
+          "inference_count": 6,
+          "elapsed_ms": 1373.1,
+          "stage_timings_ms": {
+            "understanding_ms": 85.2,
+            "candidate_generation_ms": 2.8,
+            "perceptual_evaluation_ms": 692.6,
+            "refinement_ms": 591.2,
+            "validation_ms": 0.0
+          },
+          "providers_used": {
+            "retinaface_10g.onnx": "DmlExecutionProvider",
+            "yoloface_8n.onnx": "DmlExecutionProvider",
+            "resnet34_v2.onnx": "DmlExecutionProvider",
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "applied_ev": -0.13,
+          "applied_temp": 3.8
+        },
+        {
+          "id": "synthetic_church_interior",
+          "genre": "church_interior",
+          "genre_vi": "Nội thất ấm / Kiến trúc trong nhà",
+          "scene_confidence": "high",
+          "face_count": 0,
+          "orig_score": 54.5,
+          "opt_score": 59.0,
+          "improvement": 4.5,
+          "preserved_original": false,
+          "candidates_tested": 8,
+          "inference_count": 6,
+          "elapsed_ms": 1681.9,
+          "stage_timings_ms": {
+            "understanding_ms": 201.9,
+            "candidate_generation_ms": 5.9,
+            "perceptual_evaluation_ms": 835.2,
+            "refinement_ms": 637.7,
+            "validation_ms": 0.0
+          },
+          "providers_used": {
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "applied_ev": 0.42,
+          "applied_temp": -8.5
+        },
+        {
+          "id": "synthetic_stage_spotlight",
+          "genre": "stage",
+          "genre_vi": "Ảnh sân khấu / Ánh sáng tương phản mạnh",
+          "scene_confidence": "high",
+          "face_count": 0,
+          "orig_score": 54.3,
+          "opt_score": 73.0,
+          "improvement": 18.7,
+          "preserved_original": false,
+          "candidates_tested": 8,
+          "inference_count": 6,
+          "elapsed_ms": 1371.4,
+          "stage_timings_ms": {
+            "understanding_ms": 85.5,
+            "candidate_generation_ms": 6.2,
+            "perceptual_evaluation_ms": 709.7,
+            "refinement_ms": 568.7,
+            "validation_ms": 0.0
+          },
+          "providers_used": {
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "applied_ev": 1.13,
+          "applied_temp": -5.1
+        },
+        {
+          "id": "synthetic_landscape",
+          "genre": "landscape",
+          "genre_vi": "Phong cảnh / Ngoại cảnh",
+          "scene_confidence": "high",
+          "face_count": 0,
+          "orig_score": 32.0,
+          "opt_score": 32.0,
+          "improvement": 0.0,
+          "preserved_original": true,
+          "candidates_tested": 8,
+          "inference_count": 6,
+          "elapsed_ms": 1459.0,
+          "stage_timings_ms": {
+            "understanding_ms": 89.1,
+            "candidate_generation_ms": 3.4,
+            "perceptual_evaluation_ms": 729.7,
+            "refinement_ms": 633.9,
+            "validation_ms": 0.0
+          },
+          "providers_used": {
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "applied_ev": 0.0,
+          "applied_temp": 0.0
+        },
+        {
+          "id": "synthetic_architecture",
+          "genre": "architecture",
+          "genre_vi": "Kiến trúc",
+          "scene_confidence": "medium",
+          "face_count": 0,
+          "orig_score": 58.0,
+          "opt_score": 63.5,
+          "improvement": 5.5,
+          "preserved_original": false,
+          "candidates_tested": 8,
+          "inference_count": 6,
+          "elapsed_ms": 1335.3,
+          "stage_timings_ms": {
+            "understanding_ms": 85.5,
+            "candidate_generation_ms": 2.8,
+            "perceptual_evaluation_ms": 666.7,
+            "refinement_ms": 578.8,
+            "validation_ms": 0.0
+          },
+          "providers_used": {
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "applied_ev": -0.16,
+          "applied_temp": 4.8
+        },
+        {
+          "id": "synthetic_night_lowlight",
+          "genre": "low_light",
+          "genre_vi": "Ảnh thiếu sáng / Ban đêm",
+          "scene_confidence": "high",
+          "face_count": 0,
+          "orig_score": 34.5,
+          "opt_score": 42.1,
+          "improvement": 7.6,
+          "preserved_original": false,
+          "candidates_tested": 8,
+          "inference_count": 6,
+          "elapsed_ms": 1507.1,
+          "stage_timings_ms": {
+            "understanding_ms": 94.8,
+            "candidate_generation_ms": 7.5,
+            "perceptual_evaluation_ms": 691.7,
+            "refinement_ms": 711.7,
+            "validation_ms": 0.0
+          },
+          "providers_used": {
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "applied_ev": 1.29,
+          "applied_temp": -6.1
+        },
+        {
+          "id": "synthetic_hdr_scene",
+          "genre": "architecture",
+          "genre_vi": "Kiến trúc",
+          "scene_confidence": "medium",
+          "face_count": 0,
+          "orig_score": 68.0,
+          "opt_score": 79.7,
+          "improvement": 11.7,
+          "preserved_original": false,
+          "candidates_tested": 8,
+          "inference_count": 6,
+          "elapsed_ms": 1324.1,
+          "stage_timings_ms": {
+            "understanding_ms": 84.7,
+            "candidate_generation_ms": 2.6,
+            "perceptual_evaluation_ms": 664.5,
+            "refinement_ms": 570.1,
+            "validation_ms": 0.0
+          },
+          "providers_used": {
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "applied_ev": -0.06,
+          "applied_temp": -1.1
+        }
+      ]
+    },
+    "deep": {
+      "count": 8,
+      "median_ms": 3298.2,
+      "p95_ms": 5571.1,
+      "peak_rss_mb": 895.2,
+      "items": [
+        {
+          "id": "real_church_event_0638",
+          "genre": "group_portrait",
+          "genre_vi": "Chân dung nhóm (4 người)",
+          "scene_confidence": "high",
+          "face_count": 4,
+          "orig_score": 78.2,
+          "opt_score": 87.6,
+          "improvement": 9.4,
+          "preserved_original": false,
+          "candidates_tested": 12,
+          "inference_count": 9,
+          "elapsed_ms": 2881.7,
+          "stage_timings_ms": {
+            "understanding_ms": 721.8,
+            "candidate_generation_ms": 3.6,
+            "perceptual_evaluation_ms": 1406.9,
+            "refinement_ms": 746.3,
+            "validation_ms": 0.0
+          },
+          "providers_used": {
+            "retinaface_10g.onnx": "DmlExecutionProvider",
+            "yoloface_8n.onnx": "DmlExecutionProvider",
+            "resnet34_v2.onnx": "DmlExecutionProvider",
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "applied_ev": 0.05,
+          "applied_temp": 6.2
+        },
+        {
+          "id": "real_event_0657",
+          "genre": "group_portrait",
+          "genre_vi": "Chân dung nhóm (6 người)",
+          "scene_confidence": "high",
+          "face_count": 6,
+          "orig_score": 70.0,
+          "opt_score": 82.1,
+          "improvement": 12.1,
+          "preserved_original": false,
+          "candidates_tested": 12,
+          "inference_count": 9,
+          "elapsed_ms": 3363.3,
+          "stage_timings_ms": {
+            "understanding_ms": 1126.1,
+            "candidate_generation_ms": 3.8,
+            "perceptual_evaluation_ms": 1521.9,
+            "refinement_ms": 709.6,
+            "validation_ms": 0.0
+          },
+          "providers_used": {
+            "retinaface_10g.onnx": "DmlExecutionProvider",
+            "yoloface_8n.onnx": "DmlExecutionProvider",
+            "resnet34_v2.onnx": "DmlExecutionProvider",
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "applied_ev": -0.11,
+          "applied_temp": 3.1
+        },
+        {
+          "id": "synthetic_church_interior",
+          "genre": "church_interior",
+          "genre_vi": "Nội thất ấm / Kiến trúc trong nhà",
+          "scene_confidence": "high",
+          "face_count": 0,
+          "orig_score": 54.8,
+          "opt_score": 57.6,
+          "improvement": 2.8,
+          "preserved_original": false,
+          "candidates_tested": 12,
+          "inference_count": 9,
+          "elapsed_ms": 2614.9,
+          "stage_timings_ms": {
+            "understanding_ms": 406.6,
+            "candidate_generation_ms": 6.8,
+            "perceptual_evaluation_ms": 1521.4,
+            "refinement_ms": 678.4,
+            "validation_ms": 0.0
+          },
+          "providers_used": {
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "applied_ev": 0.45,
+          "applied_temp": -3.6
+        },
+        {
+          "id": "synthetic_stage_spotlight",
+          "genre": "stage",
+          "genre_vi": "Ảnh sân khấu / Ánh sáng tương phản mạnh",
+          "scene_confidence": "high",
+          "face_count": 0,
+          "orig_score": 53.5,
+          "opt_score": 72.3,
+          "improvement": 18.8,
+          "preserved_original": false,
+          "candidates_tested": 12,
+          "inference_count": 9,
+          "elapsed_ms": 3960.6,
+          "stage_timings_ms": {
+            "understanding_ms": 460.8,
+            "candidate_generation_ms": 9.5,
+            "perceptual_evaluation_ms": 2019.0,
+            "refinement_ms": 1469.5,
+            "validation_ms": 0.0
+          },
+          "providers_used": {
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "applied_ev": 1.13,
+          "applied_temp": -5.1
+        },
+        {
+          "id": "synthetic_landscape",
+          "genre": "landscape",
+          "genre_vi": "Phong cảnh / Ngoại cảnh",
+          "scene_confidence": "high",
+          "face_count": 0,
+          "orig_score": 32.1,
+          "opt_score": 32.6,
+          "improvement": 0.5,
+          "preserved_original": false,
+          "candidates_tested": 14,
+          "inference_count": 11,
+          "elapsed_ms": 5571.1,
+          "stage_timings_ms": {
+            "understanding_ms": 470.3,
+            "candidate_generation_ms": 6.3,
+            "perceptual_evaluation_ms": 3044.2,
+            "refinement_ms": 2048.7,
+            "validation_ms": 0.0
+          },
+          "providers_used": {
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "applied_ev": -0.44,
+          "applied_temp": 25.4
+        },
+        {
+          "id": "synthetic_architecture",
+          "genre": "architecture",
+          "genre_vi": "Kiến trúc",
+          "scene_confidence": "medium",
+          "face_count": 0,
+          "orig_score": 58.1,
+          "opt_score": 64.9,
+          "improvement": 6.8,
+          "preserved_original": false,
+          "candidates_tested": 14,
+          "inference_count": 11,
+          "elapsed_ms": 3233.1,
+          "stage_timings_ms": {
+            "understanding_ms": 409.2,
+            "candidate_generation_ms": 3.4,
+            "perceptual_evaluation_ms": 1418.6,
+            "refinement_ms": 1400.1,
+            "validation_ms": 0.0
+          },
+          "providers_used": {
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "applied_ev": -0.28,
+          "applied_temp": 17.1
+        },
+        {
+          "id": "synthetic_night_lowlight",
+          "genre": "low_light",
+          "genre_vi": "Ảnh thiếu sáng / Ban đêm",
+          "scene_confidence": "high",
+          "face_count": 0,
+          "orig_score": 34.5,
+          "opt_score": 42.4,
+          "improvement": 7.9,
+          "preserved_original": false,
+          "candidates_tested": 14,
+          "inference_count": 11,
+          "elapsed_ms": 3381.7,
+          "stage_timings_ms": {
+            "understanding_ms": 404.4,
+            "candidate_generation_ms": 12.8,
+            "perceptual_evaluation_ms": 1428.6,
+            "refinement_ms": 1532.0,
+            "validation_ms": 0.0
+          },
+          "providers_used": {
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "applied_ev": 1.41,
+          "applied_temp": -6.1
+        },
+        {
+          "id": "synthetic_hdr_scene",
+          "genre": "architecture",
+          "genre_vi": "Kiến trúc",
+          "scene_confidence": "medium",
+          "face_count": 0,
+          "orig_score": 67.3,
+          "opt_score": 78.6,
+          "improvement": 11.3,
+          "preserved_original": false,
+          "candidates_tested": 12,
+          "inference_count": 9,
+          "elapsed_ms": 2551.6,
+          "stage_timings_ms": {
+            "understanding_ms": 439.7,
+            "candidate_generation_ms": 3.5,
+            "perceptual_evaluation_ms": 1412.9,
+            "refinement_ms": 693.8,
+            "validation_ms": 0.0
+          },
+          "providers_used": {
+            "musiq_model.onnx": "CPUExecutionProvider",
+            "clipiqa_model.onnx": "CPUExecutionProvider"
+          },
+          "applied_ev": -0.05,
+          "applied_temp": 1.7
+        }
+      ]
+    }
+  },
+  "batch": {
+    "balanced": {
+      "count": 8,
+      "failed_count": 0,
+      "total_ms": 11268.7,
+      "avg_ms_per_photo": 1408.6,
+      "peak_rss_mb": 890.2
+    }
+  },
+  "diagnostics": [
+    {
+      "filename": "musiq_model.onnx",
+      "role": "Đánh giá chất lượng kỹ thuật",
+      "installed": true,
+      "session_initialized": true,
+      "warmed_up": false,
+      "used_in_task": false,
+      "actual_provider": "CPUExecutionProvider",
+      "cpu_fallback": false,
+      "last_error": null
+    },
+    {
+      "filename": "clipiqa_model.onnx",
+      "role": "Đánh giá thẩm mỹ",
+      "installed": true,
+      "session_initialized": true,
+      "warmed_up": false,
+      "used_in_task": false,
+      "actual_provider": "CPUExecutionProvider",
+      "cpu_fallback": false,
+      "last_error": null
+    },
+    {
+      "filename": "zero_dce.onnx",
+      "role": "Phân tích cứu sáng thiếu sáng",
+      "installed": true,
+      "session_initialized": true,
+      "warmed_up": false,
+      "used_in_task": false,
+      "actual_provider": "CPUExecutionProvider",
+      "cpu_fallback": false,
+      "last_error": null
+    },
+    {
+      "filename": "resnet34_v2.onnx",
+      "role": "Tách vùng da khuôn mặt",
+      "installed": true,
+      "session_initialized": true,
+      "warmed_up": false,
+      "used_in_task": false,
+      "actual_provider": "DmlExecutionProvider",
+      "cpu_fallback": false,
+      "last_error": null
+    },
+    {
+      "filename": "retinaface_10g.onnx",
+      "role": "Nhận diện khuôn mặt chính",
+      "installed": true,
+      "session_initialized": true,
+      "warmed_up": false,
+      "used_in_task": false,
+      "actual_provider": "DmlExecutionProvider",
+      "cpu_fallback": false,
+      "last_error": null
+    },
+    {
+      "filename": "yoloface_8n.onnx",
+      "role": "Nhận diện khuôn mặt bổ sung",
+      "installed": true,
+      "session_initialized": true,
+      "warmed_up": false,
+      "used_in_task": false,
+      "actual_provider": "DmlExecutionProvider",
+      "cpu_fallback": false,
+      "last_error": null
+    },
+    {
+      "filename": "restoreformer_plus_plus.onnx",
+      "role": "Phục hồi chi tiết khuôn mặt",
+      "installed": false,
+      "session_initialized": false,
+      "warmed_up": false,
+      "used_in_task": false,
+      "actual_provider": "unloaded",
+      "cpu_fallback": false,
+      "last_error": null
+    },
+    {
+      "filename": "codeformer.onnx",
+      "role": "Phục hồi khuôn mặt mờ nặng",
+      "installed": true,
+      "session_initialized": false,
+      "warmed_up": false,
+      "used_in_task": false,
+      "actual_provider": "unloaded",
+      "cpu_fallback": false,
+      "last_error": null
+    },
+    {
+      "filename": "NAFNet-SIDD-width64.onnx",
+      "role": "Khử nhiễu cảm biến",
+      "installed": true,
+      "session_initialized": false,
+      "warmed_up": false,
+      "used_in_task": false,
+      "actual_provider": "unloaded",
+      "cpu_fallback": false,
+      "last_error": null
+    },
+    {
+      "filename": "restormer.onnx",
+      "role": "Khử nhiễu bảo toàn chi tiết",
+      "installed": false,
+      "session_initialized": false,
+      "warmed_up": false,
+      "used_in_task": false,
+      "actual_provider": "unloaded",
+      "cpu_fallback": false,
+      "last_error": null
+    },
+    {
+      "filename": "retinexformer.onnx",
+      "role": "Cân sáng ảnh tối",
+      "installed": true,
+      "session_initialized": false,
+      "warmed_up": false,
+      "used_in_task": false,
+      "actual_provider": "unloaded",
+      "cpu_fallback": false,
+      "last_error": null
+    }
+  ],
+  "cold_first_run": {
+    "image_id": "real_church_event_0638",
+    "elapsed_ms": 6870.1,
+    "models_used": [
+      "retinaface_10g.onnx",
+      "yoloface_8n.onnx",
+      "resnet34_v2.onnx",
+      "musiq_model.onnx",
+      "clipiqa_model.onnx"
+    ],
+    "providers_used": {
+      "retinaface_10g.onnx": "DmlExecutionProvider",
+      "yoloface_8n.onnx": "DmlExecutionProvider",
+      "resnet34_v2.onnx": "DmlExecutionProvider",
+      "musiq_model.onnx": "CPUExecutionProvider",
+      "clipiqa_model.onnx": "CPUExecutionProvider"
+    },
+    "stage_timings_ms": {
+      "understanding_ms": 5561.0,
+      "candidate_generation_ms": 5.6,
+      "perceptual_evaluation_ms": 718.1,
+      "refinement_ms": 583.8,
+      "validation_ms": 0.0
+    }
+  }
+}

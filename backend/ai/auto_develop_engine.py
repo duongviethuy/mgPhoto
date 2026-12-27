@@ -263,43 +263,74 @@ class NeuralAutoDevelopEngine:
         return model_manager.get_onnx_session(filename)
 
     def get_model_availability(self) -> Dict[str, Any]:
-        musiq_ok = model_manager.get_model_path("musiq_model.onnx").exists() and (
+        musiq_installed = model_manager.get_model_path("musiq_model.onnx").exists() and (
             model_manager.get_model_path("musiq_model.onnx.data").exists()
         )
-        clipiqa_ok = model_manager.get_model_path("clipiqa_model.onnx").exists() and (
+        clipiqa_installed = model_manager.get_model_path("clipiqa_model.onnx").exists() and (
             model_manager.get_model_path("clipiqa_model.onnx.data").exists()
         )
-        zdce_ok = model_manager.get_model_path("zero_dce.onnx").exists()
-        ret_ok = model_manager.get_model_path("retinexformer.onnx").exists()
-        restormer_ok = (
+        zdce_installed = model_manager.get_model_path("zero_dce.onnx").exists()
+        ret_installed = model_manager.get_model_path("retinexformer.onnx").exists()
+        restormer_installed = (
             model_manager.get_model_path("restormer.onnx").exists()
             or model_manager.get_model_path("NAFNet-SIDD-width64.onnx").exists()
         )
-        bisenet_ok = model_manager.get_model_path("resnet34_v2.onnx").exists() or (
-            model_manager.get_model_path("resnet18_v2.onnx").exists()
+        bisenet_file = (
+            "resnet34_v2.onnx"
+            if model_manager.get_model_path("resnet34_v2.onnx").exists()
+            else ("resnet18_v2.onnx" if model_manager.get_model_path("resnet18_v2.onnx").exists() else "")
         )
+        bisenet_installed = bool(bisenet_file)
+
+        def _prov_short(fn: str) -> str:
+            p = model_manager.get_session_provider(fn)
+            if p == "DmlExecutionProvider":
+                return "DirectML GPU"
+            if p == "CUDAExecutionProvider":
+                return "CUDA GPU"
+            if p == "CPUExecutionProvider":
+                return "CPU"
+            return "Chưa nạp phiên"
+
         gpu = model_manager.get_gpu_info()
         parts = []
-        if musiq_ok:
-            parts.append("MUSIQ (CPU)")
-        if clipiqa_ok:
-            parts.append("CLIP-IQA+ (CPU)")
-        if bisenet_ok:
-            parts.append("BiSeNet Skin (GPU)")
-        if zdce_ok:
-            parts.append("Zero-DCE++ (CPU)")
-        label = " + ".join(parts) if parts else "Perceptual CV"
+        if musiq_installed:
+            parts.append(f"MUSIQ ({_prov_short('musiq_model.onnx')})")
+        if clipiqa_installed:
+            parts.append(f"CLIP-IQA+ ({_prov_short('clipiqa_model.onnx')})")
+        if bisenet_installed:
+            parts.append(f"BiSeNet ({_prov_short(bisenet_file)})")
+        if zdce_installed:
+            parts.append(f"Zero-DCE++ ({_prov_short('zero_dce.onnx')})")
+        label = " + ".join(parts) if parts else "Phân tích ảnh cục bộ (CV)"
+
+        session_initialized = {
+            "musiq_model.onnx": model_manager.is_session_initialized("musiq_model.onnx"),
+            "clipiqa_model.onnx": model_manager.is_session_initialized("clipiqa_model.onnx"),
+            "zero_dce.onnx": model_manager.is_session_initialized("zero_dce.onnx"),
+            "bisenet": model_manager.is_session_initialized(bisenet_file) if bisenet_file else False,
+        }
+        actual_providers = {
+            "musiq_model.onnx": model_manager.get_session_provider("musiq_model.onnx"),
+            "clipiqa_model.onnx": model_manager.get_session_provider("clipiqa_model.onnx"),
+            "zero_dce.onnx": model_manager.get_session_provider("zero_dce.onnx"),
+            "bisenet": model_manager.get_session_provider(bisenet_file) if bisenet_file else "unloaded",
+        }
         return {
             "webgpuSupported": bool(gpu.get("dml_available") or gpu.get("cuda_available")),
             "wasmSupported": True,
             "webgl2Supported": True,
-            "musiqLoaded": musiq_ok,
-            "qAlignLoaded": clipiqa_ok,
-            "retinexformerLoaded": ret_ok or zdce_ok,
-            "restormerLoaded": restormer_ok,
-            "bisenetLoaded": bisenet_ok,
+            "musiqLoaded": musiq_installed,
+            "qAlignLoaded": clipiqa_installed,
+            "retinexformerLoaded": ret_installed or zdce_installed,
+            "restormerLoaded": restormer_installed,
+            "bisenetLoaded": bisenet_installed,
+            "sessionInitialized": session_initialized,
+            "actualProviders": actual_providers,
             "activeRuntimeLabel": label,
-            "iqaProvider": "CPUExecutionProvider" if (musiq_ok or clipiqa_ok) else "none",
+            "iqaProvider": actual_providers["musiq_model.onnx"]
+            if session_initialized["musiq_model.onnx"]
+            else ("CPUExecutionProvider" if (musiq_installed or clipiqa_installed) else "none"),
         }
 
     def run_neural_iqa(self, rgb_f32: np.ndarray) -> Tuple[Optional[float], Optional[float], Dict[str, str]]:
@@ -431,12 +462,22 @@ class NeuralAutoDevelopEngine:
         dark_ch = np.min(rgb_f32, axis=2)
         haze_score = float(np.percentile(dark_ch, 12))
 
-        # Tenengrad sharpness & Immerkaer Laplacian noise
+        # Tenengrad sharpness, structural edge orientation (for architecture/church), & Immerkaer Laplacian noise
         lum01 = (L / 100.0).astype(np.float32)
         gx = cv2.Sobel(lum01, cv2.CV_32F, 1, 0, ksize=3)
         gy = cv2.Sobel(lum01, cv2.CV_32F, 0, 1, ksize=3)
         grad_mag = np.hypot(gx, gy)
         sharpness_score = float(np.clip(np.mean(grad_mag) * 195.0, 0.0, 100.0))
+
+        # Ratio of strong axis-aligned (vertical/horizontal) structural edges
+        strong_edges = grad_mag > 0.14
+        if np.any(strong_edges):
+            abs_gx = np.abs(gx[strong_edges])
+            abs_gy = np.abs(gy[strong_edges])
+            ortho = (abs_gx > abs_gy * 2.2) | (abs_gy > abs_gx * 2.2)
+            structural_edge_ratio = float(np.mean(ortho))
+        else:
+            structural_edge_ratio = 0.0
 
         kernel = np.array([[1, -2, 1], [-2, 4, -2], [1, -2, 1]], dtype=np.float32)
         lap = cv2.filter2D(lum01, cv2.CV_32F, kernel)
@@ -463,6 +504,7 @@ class NeuralAutoDevelopEngine:
             "meanSaturation": round(mean_sat, 4),
             "hazeScore": round(haze_score, 4),
             "sharpnessScore": round(sharpness_score, 1),
+            "structuralEdgeRatio": round(structural_edge_ratio, 3),
             "noiseScore": round(noise_score, 1),
             "skinPixelRatio": round(skin_ratio, 4),
             "skinMeanLum": round(skin_L / 100.0, 4) if skin_L is not None else None,
@@ -480,14 +522,16 @@ class NeuralAutoDevelopEngine:
         rgb_f32: np.ndarray,
         *,
         file_identity: Optional[FileIdentity] = None,
+        scene_type_override: str = "auto",
     ) -> Tuple[Dict[str, Any], Optional[np.ndarray], Optional[np.ndarray]]:
-        """Detect real faces, build BiSeNet semantic skin mask, and produce detailed Vietnamese diagnosis.
+        """Detect real faces (adaptively), build semantic skin mask, and produce detailed Vietnamese diagnosis.
 
         Reuses cached scene analysis & face/skin masks when `file_identity` is provided.
         """
         h, w = rgb_f32.shape[:2]
         parsing_mid = model_manager.get_active_model_id("face_parsing") or "none"
-        cache_key = (file_identity, w, h, parsing_mid, "auto_develop_scene_v2") if file_identity else None
+        eff_override = (scene_type_override or "auto").strip().lower()
+        cache_key = (file_identity, w, h, parsing_mid, eff_override, "auto_develop_scene_v3") if file_identity else None
 
         if cache_key is not None:
             cached = scene_analysis_cache.get(cache_key)
@@ -495,14 +539,15 @@ class NeuralAutoDevelopEngine:
                 return cached
 
         u8 = np.clip(rgb_f32 * 255.0 + 0.5, 0, 255).astype(np.uint8)
-        fm_key = (file_identity, w, h, parsing_mid, "ensemble_sota", 0.55) if file_identity else None
+        fm_key = (file_identity, w, h, parsing_mid, "adaptive", 0.55) if file_identity else None
         cached_fm = face_mask_cache.get(fm_key) if fm_key is not None else None
 
+        detector_used = "adaptive"
         if cached_fm is not None:
             faces, masks = cached_fm
         else:
             with scheduler.gpu_slot():
-                faces = face_analyzer.detect_faces(u8, detector_mode="ensemble_sota", confidence=0.55)
+                faces, detector_used = face_analyzer.detect_faces_adaptive(u8, confidence=0.55)
                 masks = face_analyzer.build_face_masks(u8, faces) if faces else None
             if fm_key is not None:
                 face_mask_cache.put(fm_key, (faces, masks))
@@ -524,28 +569,78 @@ class NeuralAutoDevelopEngine:
         has_portrait = face_count > 0
         skin_L = m["skinLabL"]
         is_backlit = has_portrait and skin_L is not None and (m["p85"] * 100.0 - skin_L > 24.0) and skin_L < 54.0
-        is_low_light = m["p50"] < 0.30 or (has_portrait and skin_L is not None and skin_L < 44.0)
+        is_low_light = m["p50"] < 0.26 or (has_portrait and skin_L is not None and skin_L < 44.0)
+        is_stage = (m["p15"] < 0.085 and m["p98"] > 0.86 and m["contrastRMS"] > 0.26)
+        is_church_interior = (
+            m["warmWoodBgRatio"] > 0.14
+            and m["p50"] < 0.52
+            and m.get("structuralEdgeRatio", 0.0) > 0.34
+            and m["skyPixelRatio"] < 0.03
+        )
         is_indoor_warm_bg = has_portrait and m["warmWoodBgRatio"] > 0.065
+        is_portrait_landscape = has_portrait and (m["skyPixelRatio"] > 0.12 or m["vegetationPixelRatio"] > 0.16)
+        is_architecture = (
+            not has_portrait
+            and m.get("structuralEdgeRatio", 0.0) > 0.42
+            and m["vegetationPixelRatio"] < 0.18
+        )
         is_landscape = not has_portrait and (m["skyPixelRatio"] > 0.12 or m["vegetationPixelRatio"] > 0.16)
+        is_street = not has_portrait and not is_landscape and not is_low_light and m["contrastRMS"] > 0.18
 
-        if is_backlit:
+        scene_confidence = "high"
+        scene_confidence_note = ""
+
+        if eff_override != "auto":
+            override_map = {
+                "portrait": ("portrait", "Chân dung (người dùng chọn)"),
+                "group_portrait": ("group_portrait", f"Chân dung nhóm ({face_count} khuôn mặt)" if face_count > 1 else "Chân dung nhóm"),
+                "event": ("indoor_event", "Sự kiện / Trong nhà (người dùng chọn)"),
+                "landscape": ("landscape", "Phong cảnh (người dùng chọn)"),
+                "architecture": ("architecture", "Kiến trúc (người dùng chọn)"),
+                "street": ("street", "Đường phố (người dùng chọn)"),
+                "low_light": ("low_light", "Thiếu sáng / Ban đêm (người dùng chọn)"),
+            }
+            genre, genre_vi = override_map.get(eff_override, ("general", "Ảnh tổng hợp"))
+        elif is_stage:
+            genre = "stage"
+            genre_vi = "Ảnh sân khấu / Ánh sáng tương phản mạnh"
+        elif is_backlit:
             genre = "backlit_portrait"
-            genre_vi = f"Chân dung ngược sáng ({face_count} mặt)"
+            genre_vi = f"Chân dung ngược sáng ({face_count} khuôn mặt)"
+        elif is_church_interior:
+            genre = "church_interior"
+            genre_vi = f"Nội thất ấm / Nhà thờ ({face_count} khuôn mặt)" if has_portrait else "Nội thất ấm / Kiến trúc trong nhà"
+        elif face_count >= 3:
+            genre = "group_portrait"
+            genre_vi = f"Chân dung nhóm ({face_count} người)"
+        elif is_portrait_landscape:
+            genre = "portrait_landscape"
+            genre_vi = f"Chân dung ngoại cảnh ({face_count} người)"
         elif is_indoor_warm_bg:
             genre = "indoor_event"
-            genre_vi = f"Sự kiện / Trong nhà ({face_count} khuôn mặt)"
+            genre_vi = f"Sự kiện trong nhà ({face_count} khuôn mặt)"
         elif has_portrait:
             genre = "portrait"
-            genre_vi = f"Chân dung nhóm ({face_count} người)" if face_count > 1 else "Chân dung"
+            genre_vi = f"Chân dung ({face_count} người)" if face_count > 1 else "Chân dung"
         elif is_low_light:
             genre = "low_light"
             genre_vi = "Ảnh thiếu sáng / Ban đêm"
+        elif is_architecture:
+            genre = "architecture"
+            genre_vi = "Kiến trúc"
+            scene_confidence = "medium"
         elif is_landscape:
             genre = "landscape"
             genre_vi = "Phong cảnh / Ngoại cảnh"
+        elif is_street:
+            genre = "street"
+            genre_vi = "Đường phố / Đời thường"
+            scene_confidence = "medium"
         else:
             genre = "general"
             genre_vi = "Ảnh tổng hợp"
+            scene_confidence = "low"
+            scene_confidence_note = "Bối cảnh chưa thật rõ ràng — hệ thống sẽ cân chỉnh nhẹ nhàng. Bạn có thể chọn đúng loại bối cảnh ở trên nếu muốn."
 
         tags: List[str] = [genre_vi]
         issues: List[str] = []
@@ -640,11 +735,14 @@ class NeuralAutoDevelopEngine:
         analysis = {
             "genre": genre,
             "genreLabelVi": genre_vi,
+            "sceneConfidence": scene_confidence,
+            "sceneConfidenceNoteVi": scene_confidence_note,
             "lightingLabelVi": lighting_vi,
             "summaryVi": " ".join(sentences),
             "tags": tags,
             "issues": issues,
             "faceCount": face_count,
+            "detectorModeUsed": detector_used,
             "metrics": m,
         }
         result_tuple = (analysis, skin_mask, face_boxes_mask)
@@ -750,8 +848,10 @@ class NeuralAutoDevelopEngine:
             b_err = neut_b_err
             a_err = neut_a_err
 
-        p["temp"] = round(float(np.clip(-b_err * 1.48, -34.0, 34.0)), 1)
-        p["tint"] = round(float(np.clip(-a_err * 1.25, -24.0, 24.0)), 1)
+        # Preserve intentional warm/ambient atmosphere (church interiors, stage lighting, night scenes)
+        ambient_damp = 0.42 if analysis["genre"] in ("church_interior", "stage", "low_light") else 1.0
+        p["temp"] = round(float(np.clip(-b_err * 1.48 * ambient_damp, -34.0, 34.0)), 1)
+        p["tint"] = round(float(np.clip(-a_err * 1.25 * (0.65 if ambient_damp < 1.0 else 1.0), -24.0, 24.0)), 1)
 
         # 4. Selective 8-Channel HSL Separation (Pro Colorist secret weapon!)
         if has_portrait:
@@ -804,7 +904,25 @@ class NeuralAutoDevelopEngine:
 
         # 6. Mode-Specific Creative / Studio Profiles
         if mode == "natural":
-            p = self.scale_params(p, 0.76)
+            p = self.scale_params(p, 0.78)
+            p["cal_red_hue"] = 0.0
+            p["cal_blue_sat"] = 0.0
+        elif mode == "bright_clear":
+            p["exposure"] = round(float(np.clip(p["exposure"] + 0.14, -1.2, 1.5)), 2)
+            p["shadows"] = round(float(np.clip(p["shadows"] + 12.0, -30.0, 60.0)), 1)
+            p["highlights"] = min(p["highlights"], -20.0)
+            p["dehaze"] = round(float(np.clip(p["dehaze"] + 5.0, 4.0, 28.0)), 1)
+            p["clarity"] = round(float(np.clip(p["clarity"] + 4.0, -10.0, 18.0)), 1)
+        elif mode == "warm":
+            p = self.scale_params(p, 0.85)
+            p["temp"] = round(float(np.clip(p["temp"] + 8.0, -24.0, 34.0)), 1)
+            p["tint"] = round(float(np.clip(p["tint"] + 2.0, -18.0, 18.0)), 1)
+        elif mode == "preserve_original":
+            p = self.scale_params(p, 0.55)
+            p["temp"] = round(float(p["temp"] * 0.25), 1)
+            p["tint"] = round(float(p["tint"] * 0.25), 1)
+            p["saturation"] = 0.0
+            p["vibrance"] = round(float(p["vibrance"] * 0.35), 1)
             p["cal_red_hue"] = 0.0
             p["cal_blue_sat"] = 0.0
         elif mode == "portrait":
@@ -930,17 +1048,17 @@ class NeuralAutoDevelopEngine:
         face_boxes_mask: Optional[np.ndarray],
         weights: Dict[str, float],
         run_neural: bool = True,
+        precomputed_metrics: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, str]]:
         """Compute explicit 0..100 normalized composite quality score with configurable weights.
 
-        Sub-scores (all normalized to [0, 100]):
-          - technical:          MUSIQ (52%) + CV dynamic range, black anchor, haze penalty (48%)
-          - aesthetic:          CLIP-IQA+ (55%) + CV contrast & saturation harmony (45%)
-          - naturalColor:       BiSeNet skin CIELAB fidelity + neutral WB + oversaturation guard
-          - exposureBalance:    Target skin/midtone L* + highlight clipping & shadow crushing penalties
-          - detailPreservation: Sharpness retention ratio + noise amplification & over-sharpening penalty
+        Reuses `precomputed_metrics` when available so CV metrics are never computed twice for the same candidate.
         """
-        m = self.extract_scene_metrics(rgb_f32, skin_mask=skin_mask, face_boxes_mask=face_boxes_mask)
+        m = (
+            precomputed_metrics
+            if precomputed_metrics is not None
+            else self.extract_scene_metrics(rgb_f32, skin_mask=skin_mask, face_boxes_mask=face_boxes_mask)
+        )
 
         musiq_score, clip_score, providers_used = (
             self.run_neural_iqa(rgb_f32) if run_neural else (None, None, {})
@@ -1248,6 +1366,7 @@ class NeuralAutoDevelopEngine:
         reference_path: Optional[str] = None,
         fast_batch: bool = False,
         *,
+        scene_type: str = "auto",
         quality_mode: Optional[str] = None,
         deep_preset: str = "general_best",
         max_candidates: Optional[int] = None,
@@ -1337,13 +1456,21 @@ class NeuralAutoDevelopEngine:
         analysis, skin_mask, face_boxes_mask = self.analyze_scene(
             eval_base_rgb,
             file_identity=fid if base_xmp_params is None else None,
+            scene_type_override=scene_type,
         )
         if analysis["faceCount"] > 0:
-            models_used.append("retinaface_10g+yoloface_8n")
-            providers_used["face_detector"] = model_manager.get_session_provider("retinaface_10g.onnx")
+            det_used = analysis.get("detectorModeUsed", "retinaface_10g")
+            if det_used == "retinaface_10g":
+                models_used.append("retinaface_10g.onnx")
+                providers_used["retinaface_10g.onnx"] = model_manager.get_session_provider("retinaface_10g.onnx")
+            else:
+                models_used.append("retinaface_10g.onnx")
+                models_used.append("yoloface_8n.onnx")
+                providers_used["retinaface_10g.onnx"] = model_manager.get_session_provider("retinaface_10g.onnx")
+                providers_used["yoloface_8n.onnx"] = model_manager.get_session_provider("yoloface_8n.onnx")
             if skin_mask is not None:
-                models_used.append("bisenet_r34_v2")
-                providers_used["bisenet"] = model_manager.get_session_provider("resnet34_v2.onnx")
+                models_used.append("resnet34_v2.onnx")
+                providers_used["resnet34_v2.onnx"] = model_manager.get_session_provider("resnet34_v2.onnx")
 
         ref_metrics = precomputed_ref_metrics
         if ref_metrics is None and reference_path and Path(reference_path).exists():
@@ -1357,6 +1484,7 @@ class NeuralAutoDevelopEngine:
             face_boxes_mask,
             eff_weights,
             run_neural=use_neural,
+            precomputed_metrics=analysis["metrics"],
         )
         if use_neural and orig_provs:
             inference_count += 1
@@ -1382,8 +1510,11 @@ class NeuralAutoDevelopEngine:
             "neural_scoring" if use_neural else "evaluating_candidates",
             {"candidate_count": len(candidate_specs), "neural_scoring": use_neural},
         )
-        prelim: List[Tuple[str, Dict[str, Any], np.ndarray, Dict[str, Any], Dict[str, Any]]] = []
+        prelim: List[Tuple[str, Dict[str, Any], Optional[np.ndarray], Dict[str, Any], Dict[str, Any]]] = []
         uid = str(time.perf_counter_ns())
+        neural_top_k = (
+            min(len(candidate_specs), 6 if cfg.quality_mode == "deep" else 3) if use_neural else 0
+        )
         for idx, (label, c_params) in enumerate(candidate_specs):
             if cancel_event is not None and cancel_event.is_set():
                 stop_reason = "cancelled"
@@ -1398,17 +1529,20 @@ class NeuralAutoDevelopEngine:
                 eff_weights,
                 run_neural=False,
             )
-            prelim.append((label, c_params, rendered, c_score_fast, c_metrics))
+            # Only retain rendered arrays for top-K neural candidates; release memory immediately for others
+            prelim.append((label, c_params, rendered if neural_top_k > 0 else None, c_score_fast, c_metrics))
+            if neural_top_k > 0 and len(prelim) > neural_top_k:
+                prelim.sort(key=lambda x: x[3]["total"], reverse=True)
+                for trim_i in range(neural_top_k, len(prelim)):
+                    if prelim[trim_i][2] is not None:
+                        tl, tp, _, ts, tm = prelim[trim_i]
+                        prelim[trim_i] = (tl, tp, None, ts, tm)
 
         if not prelim:
-            # Cancelled before any candidate rendered
             prelim.append(("Gốc", create_neutral_params(), eval_base_rgb, orig_score, analysis["metrics"]))
 
         prelim.sort(key=lambda x: x[3]["total"], reverse=True)
 
-        neural_top_k = (
-            min(len(prelim), 6 if cfg.quality_mode == "deep" else 3) if use_neural else 0
-        )
         evaluated: List[Dict[str, Any]] = []
         for idx, (label, c_params, rendered, c_score_fast, c_metrics) in enumerate(prelim):
             if cancel_event is not None and cancel_event.is_set():
@@ -1417,6 +1551,7 @@ class NeuralAutoDevelopEngine:
             should_score_neural = (
                 use_neural
                 and idx < neural_top_k
+                and rendered is not None
                 and inference_count < max_inferences
                 and not _time_exceeded()
             )
@@ -1428,6 +1563,7 @@ class NeuralAutoDevelopEngine:
                     face_boxes_mask,
                     eff_weights,
                     run_neural=True,
+                    precomputed_metrics=c_metrics,
                 )
                 inference_count += 1
                 providers_used.update(provs)
@@ -1492,11 +1628,14 @@ class NeuralAutoDevelopEngine:
             )
 
             variants = self._build_refinement_variants(best["params"], r_idx)
-            round_prelim: List[Tuple[str, Dict[str, Any], np.ndarray, Dict[str, Any], Dict[str, Any]]] = []
+            round_prelim: List[Tuple[str, Dict[str, Any], Optional[np.ndarray], Dict[str, Any], Dict[str, Any]]] = []
             for v_idx, (v_lbl, v_params) in enumerate(variants):
                 if cancel_event is not None and cancel_event.is_set():
                     stop_reason = "cancelled"
                     break
+                # Skip near-duplicate refinement candidates already tested
+                if any(self._param_distance(v_params, ev["params"]) < 0.18 for ev in evaluated):
+                    continue
                 p_obj = _params_to_xmp_preset(v_params, f"ref_{uid}_{r_idx}_{v_idx}")
                 v_ren = apply_xmp_preset_only(eval_base_rgb, p_obj)
                 v_fast, v_met, _ = self.evaluate_candidate(
@@ -1515,7 +1654,7 @@ class NeuralAutoDevelopEngine:
                 if cancel_event is not None and cancel_event.is_set():
                     stop_reason = "cancelled"
                     break
-                if use_neural and inference_count < max_inferences and not _time_exceeded():
+                if use_neural and v_ren is not None and inference_count < max_inferences and not _time_exceeded():
                     v_score, v_met, provs = self.evaluate_candidate(
                         v_ren,
                         analysis["metrics"],
@@ -1523,6 +1662,7 @@ class NeuralAutoDevelopEngine:
                         face_boxes_mask,
                         eff_weights,
                         run_neural=True,
+                        precomputed_metrics=v_met,
                     )
                     inference_count += 1
                     providers_used.update(provs)
@@ -1578,12 +1718,70 @@ class NeuralAutoDevelopEngine:
         stage_timings["validation_ms"] = round((time.perf_counter() - t5) * 1000.0, 1)
 
         for mname in ("musiq_model.onnx", "clipiqa_model.onnx"):
-            if mname in providers_used:
+            if mname in providers_used and mname not in models_used:
                 models_used.append(mname)
         if not models_used:
             models_used.append("perceptual_cv")
 
         avail = self.get_model_availability()
+        diagnostics = model_manager.get_truthful_diagnostics(set(models_used))
+        fallback_warnings: List[str] = []
+        for d in diagnostics:
+            if d["used_in_task"] and d["cpu_fallback"]:
+                fallback_warnings.append(
+                    f"Mô hình {d['role']} đang chạy dự phòng trên CPU thay vì bộ xử lý đồ họa."
+                )
+            if d["used_in_task"] and d["last_error"]:
+                fallback_warnings.append(f"Lưu ý kỹ thuật ({d['filename']}): {d['last_error']}")
+
+        # Build plain-Vietnamese explanation strictly from actual applied changes
+        changes_vi: List[str] = []
+        affected_areas_vi: List[str] = []
+        if preserved_original:
+            changes_vi.append("Giữ nguyên ảnh gốc vì ảnh đã cân bằng tốt hoặc chỉnh thêm không cải thiện rõ.")
+            affected_areas_vi.append("Giữ nguyên bản gốc")
+        else:
+            ev_v = float(chosen_params.get("exposure", 0.0))
+            if abs(ev_v) >= 0.05:
+                changes_vi.append(
+                    f"{'Tăng' if ev_v > 0 else 'Giảm'} phơi sáng ({ev_v:+.2f} EV) để cân bằng độ sáng tổng thể."
+                )
+                affected_areas_vi.append("Ánh sáng tổng thể")
+            hl_v = float(chosen_params.get("highlights", 0.0))
+            sh_v = float(chosen_params.get("shadows", 0.0))
+            if hl_v <= -8:
+                changes_vi.append(f"Hạ vùng sáng ({hl_v:.0f}) để giữ chi tiết phần sáng mạnh.")
+                affected_areas_vi.append("Vùng sáng")
+            if sh_v >= 8:
+                changes_vi.append(f"Nâng vùng tối (+{sh_v:.0f}) để mở rõ chi tiết vùng bóng.")
+                affected_areas_vi.append("Vùng tối")
+            tmp_v = float(chosen_params.get("temp", 0.0))
+            if abs(tmp_v) >= 3:
+                changes_vi.append(
+                    f"Chỉnh nhiệt độ màu {'ấm hơn' if tmp_v > 0 else 'mát hơn'} ({tmp_v:+.0f}) để cân bằng trắng."
+                )
+                affected_areas_vi.append("Cân bằng màu sắc")
+            if float(chosen_params.get("dehaze", 0.0)) >= 8 or float(chosen_params.get("contrast", 0.0)) >= 8:
+                changes_vi.append("Tăng độ trong và tương phản giúp ảnh rõ khối hơn.")
+                affected_areas_vi.append("Độ trong & Tương phản")
+            if analysis["faceCount"] > 0 and float(chosen_params.get("hsl_lum", {}).get("Orange", 0.0)) >= 5:
+                changes_vi.append("Làm sáng dịu tông da khuôn mặt và giữ màu da tự nhiên.")
+                affected_areas_vi.append("Khuôn mặt & Màu da")
+            if float(chosen_params.get("hsl_sat", {}).get("Yellow", 0.0)) <= -10:
+                changes_vi.append("Giảm độ gắt của nền vàng để chủ thể nổi bật hơn.")
+                affected_areas_vi.append("Phông nền")
+            if not changes_vi:
+                changes_vi.append("Tinh chỉnh nhẹ ánh sáng và màu sắc để ảnh hài hòa hơn.")
+                affected_areas_vi.append("Ánh sáng & Màu sắc")
+
+        explanation = {
+            "changesVi": changes_vi,
+            "reasonVi": analysis["summaryVi"],
+            "affectedAreasVi": list(dict.fromkeys(affected_areas_vi)),
+            "preservedOriginal": preserved_original,
+            "fallbackNotesVi": fallback_warnings,
+        }
+
         confidence = int(
             np.clip(
                 74
@@ -1599,6 +1797,7 @@ class NeuralAutoDevelopEngine:
         return {
             "image_path": fid.path,
             "mode": mode,
+            "sceneType": scene_type,
             "qualityMode": cfg.quality_mode,
             "deepPreset": cfg.deep_preset,
             "analysis": analysis,
@@ -1616,6 +1815,9 @@ class NeuralAutoDevelopEngine:
             "stopReason": stop_reason,
             "modelsUsed": models_used,
             "providersUsed": providers_used,
+            "modelDiagnostics": diagnostics,
+            "explanation": explanation,
+            "fallbackWarnings": fallback_warnings,
             "stageTimingsMs": stage_timings,
             "elapsedMs": round((time.perf_counter() - t_total) * 1000.0, 1),
             "modelAvailability": avail,
@@ -1633,6 +1835,7 @@ class NeuralAutoDevelopEngine:
         reference_path: Optional[str] = None,
         base_xmp_by_path: Optional[Dict[str, Dict[str, Any]]] = None,
         *,
+        scene_type: str = "auto",
         quality_mode: str = "balanced",
         deep_preset: str = "general_best",
         max_candidates: Optional[int] = None,
@@ -1653,6 +1856,7 @@ class NeuralAutoDevelopEngine:
                     p,
                     mode=mode,
                     custom_prefs=custom_prefs,
+                    scene_type=scene_type,
                     quality_mode=quality_mode,
                     deep_preset=deep_preset,
                     max_candidates=max_candidates,
@@ -1687,6 +1891,7 @@ class NeuralAutoDevelopEngine:
         base_xmp_by_path: Optional[Dict[str, Dict[str, Any]]] = None,
         on_event: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
         *,
+        scene_type: str = "auto",
         quality_mode: str = "balanced",
         deep_preset: str = "general_best",
         max_candidates: Optional[int] = None,
@@ -1829,6 +2034,7 @@ class NeuralAutoDevelopEngine:
                         None,
                         None,
                         False,
+                        scene_type=scene_type,
                         quality_mode=cfg.quality_mode,
                         deep_preset=cfg.deep_preset,
                         max_candidates=cfg.max_candidates,
