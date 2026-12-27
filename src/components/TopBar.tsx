@@ -148,7 +148,7 @@ export const TopBar: React.FC = () => {
   const hasAlbumList = subAlbums.length > 0 || recentAlbums.length > 0;
 
   return (
-    <header className="h-[50px] min-h-[50px] bg-[#161B22] border-b border-[#262E3D] px-3 flex items-center justify-between gap-2 z-30">
+    <header className="h-[50px] min-h-[50px] bg-[#161B22] border-b border-[#262E3D] px-3 flex items-center justify-between gap-3 z-30">
       <input
         id="topbar-upload-input"
         name="topbar-upload-input"
@@ -200,15 +200,15 @@ export const TopBar: React.FC = () => {
 
         {/* Lightroom-style Folder Album Switcher */}
         {(albumName || hasAlbumList) && (
-          <div className="relative min-w-0 shrink">
+          <div className="relative min-w-0 flex-initial max-w-[155px] 2xl:max-w-[200px]">
             <button
               onClick={() => setAlbumMenuOpen((v) => !v)}
               aria-expanded={albumMenuOpen}
-              className="mg-btn flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-[#0D1117] hover:bg-[#1E2530] border border-[#262E3D] text-xs text-[#F3F4F6] max-w-[132px] xl:max-w-[180px] whitespace-nowrap"
+              className="mg-btn w-full min-w-0 overflow-hidden flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-[#0D1117] hover:bg-[#1E2530] border border-[#262E3D] text-xs text-[#F3F4F6] whitespace-nowrap"
               title={albumFolder || albumName}
             >
               <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span className="truncate font-semibold">{albumName || 'Album'}</span>
+              <span className="truncate font-semibold min-w-0">{albumName || 'Album'}</span>
               <span className="px-1.5 py-0.5 rounded bg-[#1E2530] text-[#9CA3AF] text-[10px] font-medium shrink-0 tabular-nums">
                 {photoCount}
               </span>
@@ -405,8 +405,8 @@ export const TopBar: React.FC = () => {
           title="Áp dụng toàn bộ màu sắc và thông số chỉnh sửa của ảnh hiện tại cho tất cả ảnh trong album (sẽ hỏi xác nhận trước)"
         >
           <Layers className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden xl:inline">Áp dụng cho toàn bộ album</span>
-          <span className="xl:hidden">Cả album</span>
+          <span className="hidden 2xl:inline">Áp dụng cho toàn bộ album</span>
+          <span className="hidden xl:inline 2xl:hidden">Áp toàn album</span>
         </button>
       </div>
 
