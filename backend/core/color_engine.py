@@ -107,7 +107,31 @@ M2_OKLAB_INV = np.array(
 )
 
 _COMPILED_PRESET_LUTS: Dict[str, Dict[str, Any]] = {}
-_STRIP_WORKERS = max(2, min(6, (os.cpu_count() or 4) // 2))
+
+
+def _compute_adaptive_strip_workers() -> int:
+    """Tự động tính số luồng xử lý dải ảnh theo số nhân CPU và RAM khả dụng của thiết bị.
+
+    NOTE (Tương thích mọi thiết bị):
+    - Máy cấu hình thấp (<= 4GB RAM hoặc <= 4 luồng): giới hạn 2 luồng để tránh tranh chấp RAM/CPU.
+    - Máy tầm trung (8–16GB RAM, 6–12 luồng): dùng 4 luồng (ngọt nhất cho băng thông bộ nhớ DDR4/DDR5).
+    - Máy trạm (> 16GB RAM, >= 12 luồng): dùng tối đa 6 luồng, tránh oversubscription với OpenCV/BLAS.
+    """
+    cores = os.cpu_count() or 4
+    try:
+        from .memory_manager import get_system_memory
+
+        total_mb = get_system_memory().total_mb
+    except Exception:
+        total_mb = 8192
+    if total_mb <= 5120 or cores <= 4:
+        return max(1, min(2, cores))
+    if total_mb <= 14336:
+        return max(2, min(4, cores // 2))
+    return max(2, min(6, cores // 2))
+
+
+_STRIP_WORKERS = _compute_adaptive_strip_workers()
 _STRIP_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=_STRIP_WORKERS, thread_name_prefix="mg_color")
 
 # Sqrt-indexed 65536-entry cbrt LUT for [0..4.0] LMS cone response (< 1e-6 error, ~14x faster than np.cbrt on 24MP!)
@@ -1029,10 +1053,12 @@ def apply_xmp_preset_linear_rec2020(work_lin_in: np.ndarray, preset: XMPPreset) 
         or preset.sharpness > 1.0
         or abs(preset.vignette_amount) > 0.1
     )
-    if not has_spatial and (h_full * w_full) > 2_500_000:
+    # NOTE: Hạ ngưỡng xuống 600.000 px (~1000x600) để cả ảnh preview 1400px cũng hưởng lợi đa luồng,
+    # đồng thời giữ kích thước mỗi dải <= 450.000 px để vừa khít L3 cache & tiết kiệm RAM trên máy yếu.
+    if not has_spatial and _STRIP_WORKERS > 1 and (h_full * w_full) > 600_000:
         _ = _compile_preset_luts(preset)
         out_full = np.empty_like(work_lin_in, dtype=np.float32)
-        strip_rows = max(64, min(h_full, 600_000 // max(w_full, 1)))
+        strip_rows = max(48, min(h_full, 450_000 // max(w_full, 1)))
 
         def _proc_strip(y0: int) -> None:
             y1 = min(h_full, y0 + strip_rows)
@@ -1140,10 +1166,10 @@ def apply_xmp_preset_only(
         or preset.sharpness > 1.0
         or abs(preset.vignette_amount) > 0.1
     )
-    if not has_spatial and (h_full * w_full) > 2_500_000:
+    if not has_spatial and _STRIP_WORKERS > 1 and (h_full * w_full) > 600_000:
         _ = _compile_preset_luts(preset)
         out_full = np.empty((h_full, w_full, 3), dtype=np.float32)
-        strip_rows = max(64, min(h_full, 600_000 // max(w_full, 1)))
+        strip_rows = max(48, min(h_full, 450_000 // max(w_full, 1)))
 
         def _proc_full_strip(y0: int) -> None:
             y1 = min(h_full, y0 + strip_rows)
