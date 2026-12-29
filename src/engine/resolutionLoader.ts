@@ -6,6 +6,8 @@
  * devicePixelRatio, and GPU MAX_TEXTURE_SIZE.
  */
 
+import { getDeviceProfile } from './deviceProfile';
+
 export type ZoomMode = 'fit' | 'fill' | 'custom';
 
 const PREVIEW_TIERS = [1200, 1800, 2560, 3840, 5120, 7680, 10240, 16384] as const;
@@ -144,4 +146,6 @@ export class ImagePreviewLRUCache {
   }
 }
 
-export const previewImageCache = new ImagePreviewLRUCache(10);
+// NOTE: Tự động điều chỉnh kích thước LRU cache theo phân tầng phần cứng (4 / 8 / 14 ảnh)
+// để máy RAM 4GB không bị OOM trong khi máy 16GB+ chuyển ảnh tức thì 0ms.
+export const previewImageCache = new ImagePreviewLRUCache(getDeviceProfile().previewCacheEntries);
