@@ -1,23 +1,31 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Info, Loader2, UploadCloud, X, XCircle } from 'lucide-react';
 import { api, WS_URL } from './api/client';
 import { loadAllLUTsFromDB } from './db/catalogDb';
 import { floatDataToRgbaLUT } from './engine/lutEngine';
 import { AdjustPanel } from './components/AdjustPanel';
-import { ExportModal } from './components/ExportModal';
 import { Filmstrip } from './components/Filmstrip';
 import { ImageViewport } from './components/ImageViewport';
 import { MgPhotoLogo } from './components/MgPhotoLogo';
 import { PresetSidebar } from './components/PresetSidebar';
-import { SettingsModal } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
 import { useAppStore } from './store/useAppStore';
 import { loadPreferences, readSynchronousPreferences, subscribePreferences } from './store/preferences';
+
+// Tải lười hộp thoại Xuất ảnh & Cài đặt — chỉ nạp chunk khi người dùng thực sự mở
+const ExportModal = React.lazy(() =>
+  import('./components/ExportModal').then((m) => ({ default: m.ExportModal }))
+);
+const SettingsModal = React.lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
 
 export default function App() {
   const backendReady = useAppStore((s) => s.backendReady);
   const toastMessage = useAppStore((s) => s.toastMessage);
   const toastVariant = useAppStore((s) => s.toastVariant);
+  const exportModalOpen = useAppStore((s) => s.exportModalOpen);
+  const settingsModalOpen = useAppStore((s) => s.settingsModalOpen);
   const shortcutsModalOpen = useAppStore((s) => s.shortcutsModalOpen);
   const setShortcutsModalOpen = useAppStore((s) => s.setShortcutsModalOpen);
   const setBackendReady = useAppStore((s) => s.setBackendReady);
@@ -301,8 +309,10 @@ export default function App() {
         <AdjustPanel />
       </div>
 
-      <ExportModal />
-      <SettingsModal />
+      <Suspense fallback={null}>
+        {exportModalOpen && <ExportModal />}
+        {settingsModalOpen && <SettingsModal />}
+      </Suspense>
 
       {/* Drag & Drop Overlay */}
       {dragOver && (
@@ -399,7 +409,8 @@ export default function App() {
                 ['C', 'Bật/tắt công cụ Cắt ảnh & Xoay'],
                 ['Ctrl + Cuộn', 'Phóng to / Thu nhỏ tại con trỏ'],
                 ['0', 'Vừa khung hình'],
-                ['Nhấp đúp ảnh', 'Phóng to 220% / Vừa khung'],
+                ['1 / 2', 'Phóng đại 100% (1:1) / 200%'],
+                ['Nhấp đúp ảnh', 'Phóng to 100% gốc / Vừa khung'],
                 ['← / →', 'Chuyển ảnh trước / sau'],
                 ['Home / End', 'Về ảnh đầu / cuối album'],
                 ['Ctrl + Z / Y', 'Hoàn tác / Làm lại'],

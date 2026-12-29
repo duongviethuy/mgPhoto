@@ -1,12 +1,18 @@
+/**
+ * Hộp thoại Xuất ảnh độ phân giải gốc (`ExportModal`).
+ *
+ * NOTE (Kiến trúc):
+ * - Đã tách phần Đóng dấu bản quyền sang `src/components/export/ExportWatermarkSection.tsx`
+ *   và thanh Tiến trình xuất sang `src/components/export/ExportProgressView.tsx`.
+ * - Được lazy-load từ `App.tsx` để không chiếm dung lượng bundle JS lúc khởi động.
+ */
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Download,
   FolderOpen,
-  Image as ImageIcon,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
@@ -14,25 +20,19 @@ import {
   api,
   encodeFloat32ToBase64,
   Lut3DPayload,
-  openFolderInExplorer,
   pickFolderDialog,
   pickImageFileDialog,
 } from '../api/client';
+import {
+  AppPreferences,
+  loadPreferences,
+  readSynchronousPreferences,
+  savePreferences,
+} from '../store/preferences';
 import { useAppStore } from '../store/useAppStore';
 import { createDefaultEdit, OutputColorSpaceId, WatermarkSettings } from '../types';
-import { AppPreferences, loadPreferences, readSynchronousPreferences, savePreferences } from '../store/preferences';
-
-const POSITIONS = [
-  'top-left',
-  'top-center',
-  'top-right',
-  'middle-left',
-  'middle-center',
-  'middle-right',
-  'bottom-left',
-  'bottom-center',
-  'bottom-right',
-];
+import { ExportProgressView } from './export/ExportProgressView';
+import { ExportWatermarkSection } from './export/ExportWatermarkSection';
 
 export const ExportModal: React.FC = () => {
   const exportModalOpen = useAppStore((s) => s.exportModalOpen);
@@ -87,14 +87,17 @@ export const ExportModal: React.FC = () => {
       setQualityMode(p.exportQuality);
       setPreserveMetadata(p.preserveExif);
     });
-    return () => { alive = false; };
+    return () => {
+      alive = false;
+    };
   }, [exportModalOpen]);
 
   const persistExportPreference = (patch: Partial<AppPreferences>) => {
-    savePreferences({ ...readSynchronousPreferences(), ...patch }).catch(() => showToast('Không thể lưu thiết lập xuất ảnh.'));
+    savePreferences({ ...readSynchronousPreferences(), ...patch }).catch(() =>
+      showToast('Không thể lưu thiết lập xuất ảnh.')
+    );
   };
 
-  // Sync default output directory when album changes
   useEffect(() => {
     if (albumFolder && !outputDir) {
       setOutputDir(`${albumFolder}\\mgPhoto_Export`);
@@ -104,7 +107,6 @@ export const ExportModal: React.FC = () => {
   const isRunning = exportProgress?.status === 'running';
   const isDone = exportProgress?.status === 'done';
 
-  // Escape key closes modal safely when not running
   useEffect(() => {
     if (!exportModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -126,7 +128,8 @@ export const ExportModal: React.FC = () => {
 
   const wouldOverwriteOriginals = useMemo(() => {
     if (!albumFolder || !outputDir.trim() || renameEnabled) return false;
-    const norm = (p: string) => p.trim().replace(/[\\/]+$/g, '').replace(/\//g, '\\').toLowerCase();
+    const norm = (p: string) =>
+      p.trim().replace(/[\\/]+$/g, '').replace(/\//g, '\\').toLowerCase();
     return norm(outputDir) === norm(albumFolder);
   }, [albumFolder, outputDir, renameEnabled]);
 
@@ -140,7 +143,12 @@ export const ExportModal: React.FC = () => {
       setMaxLongEdge(2048);
       setQualityMode('balanced');
       setPreserveMetadata(false);
-      persistExportPreference({ exportFormat: 'jpeg', jpegQuality: 85, exportQuality: 'balanced', preserveExif: false });
+      persistExportPreference({
+        exportFormat: 'jpeg',
+        jpegQuality: 85,
+        exportQuality: 'balanced',
+        preserveExif: false,
+      });
     } else if (presetId === 'client') {
       setFormat('jpg');
       setBitDepth(8);
@@ -149,7 +157,12 @@ export const ExportModal: React.FC = () => {
       setMaxLongEdge(0);
       setQualityMode('maximum');
       setPreserveMetadata(true);
-      persistExportPreference({ exportFormat: 'jpeg', jpegQuality: 92, exportQuality: 'maximum', preserveExif: true });
+      persistExportPreference({
+        exportFormat: 'jpeg',
+        jpegQuality: 92,
+        exportQuality: 'maximum',
+        preserveExif: true,
+      });
     } else {
       setFormat('tiff');
       setBitDepth(16);
@@ -158,7 +171,12 @@ export const ExportModal: React.FC = () => {
       setMaxLongEdge(0);
       setQualityMode('maximum');
       setPreserveMetadata(true);
-      persistExportPreference({ exportFormat: 'tiff', jpegQuality: 100, exportQuality: 'maximum', preserveExif: true });
+      persistExportPreference({
+        exportFormat: 'tiff',
+        jpegQuality: 100,
+        exportQuality: 'maximum',
+        preserveExif: true,
+      });
     }
   };
 
@@ -201,7 +219,10 @@ export const ExportModal: React.FC = () => {
       return;
     }
     if (wouldOverwriteOriginals) {
-      showToast('Vui lòng chọn thư mục xuất riêng hoặc bật đổi tên file để không ghi đè ảnh gốc.', 'warning');
+      showToast(
+        'Vui lòng chọn thư mục xuất riêng hoặc bật đổi tên file để không ghi đè ảnh gốc.',
+        'warning'
+      );
       return;
     }
     setOutputDir(dest);
@@ -271,7 +292,6 @@ export const ExportModal: React.FC = () => {
         onClick={(e) => e.stopPropagation()}
         className="mg-modal-panel bg-[#161B22] rounded-2xl border border-[#364152] shadow-2xl w-full max-w-[660px] max-h-[90vh] flex flex-col overflow-hidden text-[#F3F4F6]"
       >
-        {/* Header */}
         <div className="px-5 py-3.5 border-b border-[#262E3D] flex items-center justify-between">
           <div>
             <h2 className="text-sm font-bold text-[#F3F4F6]">Xuất ảnh (Độ phân giải gốc)</h2>
@@ -289,9 +309,8 @@ export const ExportModal: React.FC = () => {
           </button>
         </div>
 
-        {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-3.5 text-xs">
-          {/* Smart Export Presets */}
+          {/* Cấu hình xuất nhanh */}
           <div className="space-y-1.5">
             <div className="flex items-center gap-1.5 font-semibold text-[#D1D5DB]">
               <SlidersHorizontal className="w-3.5 h-3.5 text-[#60A5FA]" />
@@ -322,7 +341,7 @@ export const ExportModal: React.FC = () => {
             </div>
           </div>
 
-          {/* Scope & Destination */}
+          {/* Phạm vi & Thư mục đích */}
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <span className="font-semibold text-[#D1D5DB] block">Phạm vi xuất</span>
@@ -331,7 +350,9 @@ export const ExportModal: React.FC = () => {
                   type="button"
                   onClick={() => setScope('all')}
                   className={`mg-btn py-1.5 rounded-md ${
-                    scope === 'all' ? 'bg-[var(--accent)] text-white font-bold shadow-sm' : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                    scope === 'all'
+                      ? 'bg-[var(--accent)] text-white font-bold shadow-sm'
+                      : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
                   }`}
                 >
                   Cả album ({photos.length})
@@ -340,7 +361,9 @@ export const ExportModal: React.FC = () => {
                   type="button"
                   onClick={() => setScope('selected')}
                   className={`mg-btn py-1.5 rounded-md ${
-                    scope === 'selected' ? 'bg-[var(--accent)] text-white font-bold shadow-sm' : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                    scope === 'selected'
+                      ? 'bg-[var(--accent)] text-white font-bold shadow-sm'
+                      : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
                   }`}
                 >
                   Đang chọn ({selectedPhotoIds.length})
@@ -374,7 +397,6 @@ export const ExportModal: React.FC = () => {
             </div>
           </div>
 
-          {/* Overwrite Original Files Protection Banner */}
           {wouldOverwriteOriginals && (
             <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[11px]">
               <div className="flex items-center gap-2">
@@ -393,7 +415,7 @@ export const ExportModal: React.FC = () => {
             </div>
           )}
 
-          {/* Quick Format, Quality & Resize */}
+          {/* Định dạng, Chất lượng, Kích thước & Không gian màu ICC */}
           <div className="grid grid-cols-3 gap-3 bg-[#1E2530]/60 p-3.5 rounded-xl border border-[#262E3D]">
             <div className="space-y-1">
               <label htmlFor="export-format" className="font-semibold text-[#D1D5DB]">
@@ -403,7 +425,7 @@ export const ExportModal: React.FC = () => {
                 id="export-format"
                 name="export-format"
                 value={format}
-                  onChange={(e) => {
+                onChange={(e) => {
                   const v = e.target.value as 'jpg' | 'png' | 'tiff';
                   setFormat(v);
                   if (v === 'jpg') setBitDepth(8);
@@ -463,7 +485,6 @@ export const ExportModal: React.FC = () => {
               </select>
             </div>
 
-            {/* Output ICC Color Space & Bit Depth */}
             <div className="col-span-2 space-y-1 pt-2 border-t border-[#262E3D]">
               <label htmlFor="export-color-space" className="font-semibold text-[#D1D5DB]">
                 Không gian màu xuất (Nhúng ICC chuẩn)
@@ -517,14 +538,14 @@ export const ExportModal: React.FC = () => {
                   type="text"
                   value={customIccPath}
                   onChange={(e) => setCustomIccPath(e.target.value)}
-                  placeholder="VD: C:\Windows\System32\spool\drivers\color\ CoatedFOGRA39.icc"
+                  placeholder="VD: C:\Windows\System32\spool\drivers\color\CoatedFOGRA39.icc"
                   className="w-full px-2.5 py-1.5 bg-[#0D1117] border border-[#262E3D] rounded-lg text-[#F3F4F6] placeholder-[#6B7280] focus:outline-none focus:border-[#3B82F6]"
                 />
               </div>
             )}
           </div>
 
-          {/* Progressive Disclosure Toggle: Advanced Export Settings */}
+          {/* Cài đặt nâng cao (gấp/mở) */}
           <div className="rounded-xl border border-[#262E3D] overflow-hidden">
             <button
               type="button"
@@ -549,7 +570,6 @@ export const ExportModal: React.FC = () => {
 
             {showAdvanced && (
               <div className="p-3.5 space-y-3 bg-[#161B22] border-t border-[#262E3D]">
-                {/* RAW Quality & Metadata Preservation */}
                 <div className="grid grid-cols-2 gap-3 bg-[#1E2530]/50 p-3 rounded-xl border border-[#262E3D]">
                   <div className="space-y-1">
                     <label htmlFor="export-raw-mode" className="font-semibold text-[#D1D5DB]">
@@ -589,7 +609,7 @@ export const ExportModal: React.FC = () => {
                   </label>
                 </div>
 
-                {/* Batch Rename */}
+                {/* Đổi tên hàng loạt */}
                 <div className="bg-[#1E2530]/50 p-3 rounded-xl border border-[#262E3D] space-y-2.5">
                   <label
                     htmlFor="export-rename-toggle"
@@ -639,146 +659,15 @@ export const ExportModal: React.FC = () => {
                   )}
                 </div>
 
-                {/* Watermark */}
-                <div className="bg-[#1E2530]/50 p-3 rounded-xl border border-[#262E3D] space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-[#F3F4F6]">Đóng dấu bản quyền (Watermark)</span>
-                    <div className="flex bg-[#0D1117] border border-[#262E3D] rounded-lg p-0.5">
-                      {(['none', 'text', 'logo'] as const).map((m) => (
-                        <button
-                          key={m}
-                          type="button"
-                          onClick={() => setWatermark((w) => ({ ...w, mode: m }))}
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-medium ${
-                            watermark.mode === m
-                              ? 'bg-[#3B82F6] text-white'
-                              : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
-                          }`}
-                        >
-                          {m === 'none' ? 'Không' : m === 'text' ? 'Chữ' : 'Logo PNG'}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {watermark.mode !== 'none' && (
-                    <div className="grid grid-cols-3 gap-3 items-start">
-                      <div className="col-span-2 space-y-2.5">
-                        {watermark.mode === 'text' ? (
-                          <input
-                            id="export-wm-text"
-                            name="export-wm-text"
-                            aria-label="Chữ đóng dấu bản quyền"
-                            type="text"
-                            value={watermark.text}
-                            onChange={(e) => setWatermark((w) => ({ ...w, text: e.target.value }))}
-                            placeholder="Nhập chữ đóng dấu..."
-                            className="w-full px-2.5 py-1.5 bg-[#0D1117] border border-[#262E3D] rounded-lg text-[#F3F4F6]"
-                          />
-                        ) : (
-                          <div className="flex gap-1.5">
-                            <input
-                              id="export-wm-logo"
-                              name="export-wm-logo"
-                              aria-label="Đường dẫn Logo PNG"
-                              type="text"
-                              readOnly
-                              value={watermark.logo_path || ''}
-                              placeholder="Chọn file Logo PNG trong suốt..."
-                              className="flex-1 px-2.5 py-1.5 bg-[#0D1117] border border-[#262E3D] rounded-lg text-[#9CA3AF]"
-                            />
-                            <button
-                              type="button"
-                              onClick={handlePickLogo}
-                              className="px-2.5 py-1.5 rounded-lg bg-[#1E2530] border border-[#262E3D] hover:bg-[#262F3D] flex items-center gap-1 text-[#F3F4F6]"
-                            >
-                              <ImageIcon className="w-3.5 h-3.5 text-[#60A5FA]" />
-                              Chọn
-                            </button>
-                          </div>
-                        )}
-
-                        <div className="grid grid-cols-2 gap-3">
-                          <div>
-                            <div className="text-[11px] text-[#9CA3AF] mb-1">
-                              Độ mờ: {watermark.opacity}%
-                            </div>
-                            <input
-                              id="export-wm-opacity"
-                              name="export-wm-opacity"
-                              aria-label="Độ mờ Watermark"
-                              type="range"
-                              min={10}
-                              max={100}
-                              value={watermark.opacity}
-                              onChange={(e) =>
-                                setWatermark((w) => ({ ...w, opacity: Number(e.target.value) }))
-                              }
-                              className="studio-slider"
-                            />
-                          </div>
-                          <div>
-                            <div className="text-[11px] text-[#9CA3AF] mb-1">
-                              Kích thước:{' '}
-                              {watermark.mode === 'text'
-                                ? `${watermark.font_size_pct}%`
-                                : `${watermark.logo_scale_pct}%`}
-                            </div>
-                            <input
-                              id="export-wm-size"
-                              name="export-wm-size"
-                              aria-label="Kích thước Watermark"
-                              type="range"
-                              min={watermark.mode === 'text' ? 1.5 : 5}
-                              max={watermark.mode === 'text' ? 8 : 40}
-                              step={0.5}
-                              value={
-                                watermark.mode === 'text'
-                                  ? watermark.font_size_pct
-                                  : watermark.logo_scale_pct
-                              }
-                              onChange={(e) => {
-                                const v = Number(e.target.value);
-                                setWatermark((w) =>
-                                  w.mode === 'text'
-                                    ? { ...w, font_size_pct: v }
-                                    : { ...w, logo_scale_pct: v }
-                                );
-                              }}
-                              className="studio-slider"
-                            />
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* 9-grid position picker */}
-                      <div className="space-y-1">
-                        <div className="text-[11px] text-[#9CA3AF] text-center">Vị trí</div>
-                        <div className="grid grid-cols-3 gap-1 w-[84px] mx-auto bg-[#0D1117] p-1.5 rounded-lg border border-[#262E3D]">
-                          {POSITIONS.map((pos) => (
-                            <button
-                              key={pos}
-                              type="button"
-                              aria-label={`Vị trí ${pos}`}
-                              onClick={() => setWatermark((w) => ({ ...w, position: pos }))}
-                              className={`w-5 h-5 rounded transition-colors ${
-                                watermark.position === pos
-                                  ? 'bg-[#3B82F6]'
-                                  : 'bg-[#1E2530] hover:bg-[#262F3D]'
-                              }`}
-                              title={pos}
-                            />
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
+                <ExportWatermarkSection
+                  watermark={watermark}
+                  onChange={setWatermark}
+                  onPickLogo={handlePickLogo}
+                />
               </div>
             )}
           </div>
 
-          {/* Pre-export Summary Strip */}
           {!exportProgress && (
             <div className="px-3.5 py-2.5 rounded-xl bg-[#0D1117] border border-[#262E3D] flex items-center justify-between gap-2 text-[11px] text-[#9CA3AF]">
               <span className="truncate">
@@ -793,57 +682,15 @@ export const ExportModal: React.FC = () => {
             </div>
           )}
 
-          {/* Live Progress Area */}
           {exportProgress && (
-            <div className="p-3.5 rounded-xl border border-[#3B82F6]/35 bg-[#1E3A5F]/30 space-y-2">
-              <div className="flex items-center justify-between text-xs font-semibold text-[#DBEAFE]">
-                <span className="flex items-center gap-1.5">
-                  {isDone && <CheckCircle2 className="w-4 h-4 text-emerald-400" />}
-                  {isRunning
-                    ? `Đang xuất ${Math.min(exportProgress.total, (exportProgress.current || 0) + 1)}/${exportProgress.total}: ${
-                        exportProgress.current_file || ''
-                      }${exportProgress.stage ? ` (${exportProgress.stage})` : ''}`
-                    : isDone
-                    ? `Hoàn tất xuất ${exportProgress.exported_count}/${exportProgress.total} ảnh trong ${exportProgress.elapsed_sec}s!`
-                    : 'Đã hủy tiến trình xuất ảnh.'}
-                </span>
-                <span className="tabular-nums">{Math.round(exportProgress.percent || 0)}%</span>
-              </div>
-              <div className="h-2 bg-[#0D1117] rounded-full overflow-hidden">
-                <div
-                  className={`h-full transition-all duration-200 ${
-                    isDone ? 'bg-emerald-500' : 'bg-[#3B82F6]'
-                  }`}
-                  style={{ width: `${exportProgress.percent || 0}%` }}
-                />
-              </div>
-              {exportProgress.errors && exportProgress.errors.length > 0 && (
-                <div className="flex items-center justify-between text-[11px] text-red-300 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-1.5">
-                  <span>{exportProgress.errors.length} ảnh gặp lỗi khi xuất.</span>
-                  {!isRunning && exportProgress.job_id && (
-                    <button
-                      onClick={() => api.retryExportJob(exportProgress.job_id!)}
-                      className="font-semibold text-red-200 underline hover:opacity-80"
-                    >
-                      Thử lại ảnh lỗi
-                    </button>
-                  )}
-                </div>
-              )}
-              {isDone && exportProgress.output_dir && (
-                <button
-                  onClick={() => openFolderInExplorer(exportProgress.output_dir!)}
-                  className="text-xs font-semibold text-[#60A5FA] hover:underline flex items-center gap-1"
-                >
-                  <FolderOpen className="w-3.5 h-3.5" />
-                  Mở thư mục ảnh đã xuất
-                </button>
-              )}
-            </div>
+            <ExportProgressView
+              exportProgress={exportProgress}
+              isRunning={isRunning}
+              isDone={isDone}
+            />
           )}
         </div>
 
-        {/* Footer */}
         <div className="px-5 py-3.5 border-t border-[#262E3D] bg-[#0D1117]/70 flex items-center justify-end gap-2">
           {isRunning ? (
             <button

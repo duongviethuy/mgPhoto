@@ -134,6 +134,18 @@ export function getHslGradient(property: HSLProperty, channel: HSLChannel): Slid
   return { gradient: HSL_LUM_GRADIENTS[channel], showCenterTick: true };
 }
 
+/** Nhãn hiển thị tiếng Việt và màu chấm nhận diện cho 8 kênh HSL (bao gồm 2 kênh ảnh học Tím và Hồng tím). */
+export const HSL_LABELS: Record<HSLChannel, { vi: string; color: string }> = {
+  Red: { vi: 'Đỏ', color: '#EF4444' },
+  Orange: { vi: 'Cam', color: '#F97316' },
+  Yellow: { vi: 'Vàng', color: '#EAB308' },
+  Green: { vi: 'Xanh lá', color: '#22C55E' },
+  Aqua: { vi: 'Xanh ngọc', color: '#06B6D4' },
+  Blue: { vi: 'Xanh dương', color: '#3B82F6' },
+  Purple: { vi: 'Tím', color: '#8B5CF6' },
+  Magenta: { vi: 'Hồng tím', color: '#EC4899' },
+};
+
 /** 360-degree hue wheel gradient for Color Grading */
 export const HUE_SPECTRUM_GRADIENT: SliderGradientPreset = {
   gradient:

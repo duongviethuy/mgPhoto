@@ -1,20 +1,23 @@
+/**
+ * Vùng hiển thị ảnh trung tâm (`ImageViewport`) — lõi hiển thị WebGL2 120 FPS.
+ *
+ * NOTE (Kiến trúc & Tối ưu đa thiết bị):
+ * - Các phần UI phụ đã tách riêng vào `src/components/viewport/`:
+ *   `ViewportEmptyState`, `ViewportCropToolbar`, `ViewportMaskOverlay`,
+ *   `ViewportFaceOverlay`, `ViewportStatusBar`.
+ * - Tích hợp `getDeviceProfile()` để tự động thích ứng phần cứng:
+ *   1. Giới hạn kích thước texture preview theo `min(gl.MAX_TEXTURE_SIZE, profile.maxPreviewTextureEdge)`
+ *      tránh tràn VRAM trên máy RAM/GPU thấp khi mở ảnh 45MP+.
+ *   2. Debounce nâng độ phân giải khi phóng to theo `profile.zoomUpgradeDebounceMs`.
+ *   3. Throttle lời gọi `sampleHistogramPixels()` (đọc lại pixel GPU -> Web Worker) theo
+ *      `profile.histogramIntervalMs` kèm trailing flush khi nhả chuột, loại bỏ giật khung hình
+ *      khi kéo thanh trượt trên GPU tích hợp / laptop mỏng nhẹ.
+ */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Check,
-  FolderOpen,
-  ImagePlus,
-  Loader2,
-  Maximize2,
-  PlusSquare,
-  RotateCcw,
-  RotateCw,
-  UploadCloud,
-  X,
-  Zap,
-  ZoomIn,
-  ZoomOut,
-} from 'lucide-react';
+import { Loader2, PlusSquare } from 'lucide-react';
 import { api, pickFolderDialog } from '../api/client';
+import { samplePointColorFromSrgb } from '../engine/colorScience';
+import { getDeviceProfile } from '../engine/deviceProfile';
 import {
   computeFillScale,
   computeFitScale,
@@ -22,20 +25,29 @@ import {
   previewImageCache,
   ZoomMode,
 } from '../engine/resolutionLoader';
-import { samplePointColorFromSrgb } from '../engine/colorScience';
 import { WebGLColorEngine } from '../engine/webglColorEngine';
-import { useAppStore } from '../store/useAppStore';
 import { readSynchronousPreferences } from '../store/preferences';
+import { useAppStore } from '../store/useAppStore';
 import { createDefaultEdit, FaceBox, LocalMask, MaskGeometry } from '../types';
+import {
+  CropGuideType,
+  ViewportCropGuideOverlay,
+  ViewportCropToolbar,
+} from './viewport/ViewportCropToolbar';
+import { ViewportEmptyState } from './viewport/ViewportEmptyState';
+import { ViewportFaceOverlay } from './viewport/ViewportFaceOverlay';
+import { MaskDragKind, ViewportMaskOverlay } from './viewport/ViewportMaskOverlay';
+import { ViewportStatusBar } from './viewport/ViewportStatusBar';
 
 const EMPTY_EDIT = createDefaultEdit();
 
 export const ImageViewport: React.FC = () => {
-  // Narrow selectors prevent unrelated toast/progress/history updates from
-  // rerendering the canvas and its large overlay tree.
+  // Selector chọn lọc: không re-render khi toast, lịch sử hay tiến trình nền thay đổi
   const photos = useAppStore((s) => s.photos);
   const activePhotoId = useAppStore((s) => s.activePhotoId);
-  const activeEdit = useAppStore((s) => activePhotoId ? s.editsByPhoto[activePhotoId] || EMPTY_EDIT : EMPTY_EDIT);
+  const activeEdit = useAppStore((s) =>
+    activePhotoId ? s.editsByPhoto[activePhotoId] || EMPTY_EDIT : EMPTY_EDIT
+  );
   const previewPreset = useAppStore((s) => s.previewPreset);
   const compareMode = useAppStore((s) => s.compareMode);
   const showFaceBoxes = useAppStore((s) => s.showFaceBoxes);
@@ -54,6 +66,7 @@ export const ImageViewport: React.FC = () => {
   const customLUTs = useAppStore((s) => s.customLUTs);
   const activeLutId = useAppStore((s) => s.activeLutId);
   const lutStrength = useAppStore((s) => s.lutStrength);
+
   const setAlbum = useAppStore((s) => s.setAlbum);
   const addPhotos = useAppStore((s) => s.addPhotos);
   const setDetectedFaces = useAppStore((s) => s.setDetectedFaces);
@@ -75,8 +88,10 @@ export const ImageViewport: React.FC = () => {
   const selectOnlyFace = useAppStore((s) => s.selectOnlyFace);
   const removeOrExcludeFace = useAppStore((s) => s.removeOrExcludeFace);
   const showToast = useAppStore((s) => s.showToast);
-  const [histogramEnabled, setHistogramEnabled] = useState(() => readSynchronousPreferences().showHistogram);
 
+  const [histogramEnabled, setHistogramEnabled] = useState(
+    () => readSynchronousPreferences().showHistogram
+  );
   useEffect(() => {
     const sync = (event: Event) => setHistogramEnabled((event as CustomEvent).detail.showHistogram);
     window.addEventListener('mgphoto-preferences-changed', sync);
@@ -84,6 +99,7 @@ export const ImageViewport: React.FC = () => {
   }, []);
 
   const activePhoto = photos.find((p) => p.id === activePhotoId) || null;
+  const deviceProfile = useMemo(() => getDeviceProfile(), []);
 
   const [imageLoading, setImageLoading] = useState(false);
   const [upgradingHiRes, setUpgradingHiRes] = useState(false);
@@ -91,20 +107,29 @@ export const ImageViewport: React.FC = () => {
   const [aiBusy, setAiBusy] = useState(false);
   const [gpuMs, setGpuMs] = useState(0);
 
-  // Resolution-aware zoom state: `scale` is TRUE native pixel scale (1.0 = 100% 1:1 source pixels)
+  // Tỷ lệ phóng đại thực tính theo pixel gốc (1.0 = 100% 1:1 pixel nguồn)
   const [srcDims, setSrcDims] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
-  const [viewportDims, setViewportDims] = useState<{ width: number; height: number }>({ width: 960, height: 640 });
+  const [viewportDims, setViewportDims] = useState<{ width: number; height: number }>({
+    width: 960,
+    height: 640,
+  });
   const [zoomMode, setZoomMode] = useState<ZoomMode>('fit');
   const [scale, setScale] = useState(1);
   const [loadedEdge, setLoadedEdge] = useState(1400);
-  const [uploadedDims, setUploadedDims] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+  const [uploadedDims, setUploadedDims] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState(false);
   const [holdOriginal, setHoldOriginal] = useState(false);
   const [splitPct, setSplitPct] = useState(50);
   const [draftFace, setDraftFace] = useState<FaceBox | null>(null);
-  const [draftMask, setDraftMask] = useState<{ type: LocalMask['type']; geometry: MaskGeometry } | null>(null);
-  const [cropGuide, setCropGuide] = useState<'thirds' | 'diagonal' | 'none'>('thirds');
+  const [draftMask, setDraftMask] = useState<{
+    type: LocalMask['type'];
+    geometry: MaskGeometry;
+  } | null>(null);
+  const [cropGuide, setCropGuide] = useState<CropGuideType>('thirds');
 
   const fitScale = useMemo(() => {
     const padW = Math.max(120, viewportDims.width - 40);
@@ -129,7 +154,7 @@ export const ImageViewport: React.FC = () => {
   panRef.current = pan;
 
   const maskDragRef = useRef<{
-    kind: 'create' | 'move' | 'resize-e' | 'resize-w' | 'resize-n' | 'resize-s' | 'rotate' | 'linear-start' | 'linear-end';
+    kind: MaskDragKind;
     maskId?: string;
     startPt: { x: number; y: number };
     origGeom: MaskGeometry;
@@ -141,6 +166,8 @@ export const ImageViewport: React.FC = () => {
   const glEngineRef = useRef<WebGLColorEngine | null>(null);
   const workerRef = useRef<Worker | null>(null);
   const histReqRef = useRef(0);
+  const lastHistSentRef = useRef(0);
+  const histTrailingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draggingSplitRef = useRef(false);
   const drawingFaceStartRef = useRef<{ x: number; y: number } | null>(null);
   const panStartRef = useRef({ mouseX: 0, mouseY: 0, panX: 0, panY: 0 });
@@ -148,26 +175,26 @@ export const ImageViewport: React.FC = () => {
   const viewportRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Initialize Web Worker (LibRaw WASM + 256-bin RGB Histogram) once
+  // Khởi tạo Web Worker tính Histogram RGB 256 mức ngoài luồng chính
   useEffect(() => {
     const worker = new Worker(new URL('../workers/imageWorker.ts', import.meta.url), {
       type: 'module',
     });
     worker.onmessage = (e: MessageEvent) => {
       if (e.data?.type === 'histogram' && e.data.histogram) {
-        // Drop stale histogram responses from earlier frames
         if (typeof e.data.id === 'number' && e.data.id < histReqRef.current) return;
         setHistogram(e.data.histogram);
       }
     };
     workerRef.current = worker;
     return () => {
+      if (histTrailingTimerRef.current) clearTimeout(histTrailingTimerRef.current);
       worker.terminate();
       workerRef.current = null;
     };
   }, [setHistogram]);
 
-  // Load PixiJS only when crop tools are used; keep its 500k+ chunk off normal startup.
+  // Chỉ nạp PixiJS khi người dùng mở chế độ Cắt ảnh (giữ nhẹ bundle lúc khởi động)
   useEffect(() => {
     if (!cropMode) return;
     const host = pixiHostRef.current;
@@ -191,7 +218,7 @@ export const ImageViewport: React.FC = () => {
     };
   }, [cropMode]);
 
-  // Initialize WebGL2 GPU Engine once canvas mounts
+  // Khởi tạo WebGL2 GPU Engine cho canvas hiện tại
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -207,14 +234,14 @@ export const ImageViewport: React.FC = () => {
     }
   }, [activePhoto?.id]);
 
-  // Upload active 3D .cube LUT into WebGL2 TEXTURE_3D whenever selected LUT changes
+  // Nạp 3D .cube LUT vào WebGL2 TEXTURE_3D khi đổi LUT
   useEffect(() => {
     if (!glEngineRef.current) return;
     const lut = customLUTs.find((l) => l.id === activeLutId) || null;
     glEngineRef.current.upload3DLUT(lut ? lut.rgbaData : null, lut ? lut.size : 0);
   }, [activeLutId, customLUTs, textureVersion]);
 
-  // Track viewport size for accurate Fit / Fill / Native 100% scale math
+  // Theo dõi kích thước vùng xem ảnh để tính Fit / Fill / 100% chính xác
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
@@ -227,7 +254,7 @@ export const ImageViewport: React.FC = () => {
     return () => ro.disconnect();
   }, [activePhoto?.id]);
 
-  // Fetch actual source image dimensions, camera/lens EXIF, & ICC color profile without full RAW demosaic
+  // Đọc kích thước gốc, EXIF máy ảnh/ống kính và hồ sơ màu ICC mà không cần demosaic toàn bộ RAW
   useEffect(() => {
     if (!activePhoto) {
       setSrcDims({ width: 0, height: 0 });
@@ -250,7 +277,6 @@ export const ImageViewport: React.FC = () => {
     };
   }, [activePhoto?.path, assumedInputProfile, setActiveColorProfileInfo]);
 
-  // Reset zoom/pan on photo switch when autoFitOnPhotoChange is enabled
   useEffect(() => {
     if (readSynchronousPreferences().autoFitOnPhotoChange) {
       setZoomMode('fit');
@@ -263,7 +289,7 @@ export const ImageViewport: React.FC = () => {
     if (zoomMode === 'fit') setPan({ x: 0, y: 0 });
   }, [zoomMode]);
 
-  // Viewport Keyboard Shortcuts: Space (hold original), \ or B (compare), C (crop), 0 (fit), 1 (100%), 2 (200%)
+  // Phím tắt vùng xem ảnh: Space (giữ xem ảnh gốc), \ hoặc B (so sánh), C (cắt), 0/1/2 (zoom)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -319,7 +345,7 @@ export const ImageViewport: React.FC = () => {
     };
   }, [setCompareMode, setCropMode]);
 
-  // Native non-passive wheel listener for smooth Ctrl + Scroll Zoom toward Mouse Cursor
+  // Phóng to/thu nhỏ mượt mà về phía con trỏ chuột bằng Ctrl + Cuộn
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
@@ -345,7 +371,7 @@ export const ImageViewport: React.FC = () => {
     return () => el.removeEventListener('wheel', onWheel);
   }, [activePhoto?.id, fitScale]);
 
-  // Signature for ONLY geometry & AI parameters (changing ANY of the 50+ XMP color sliders does NOT change this!)
+  // Khóa phụ thuộc riêng cho Hình học & AI (kéo thanh màu XMP không kích hoạt lại backend)
   const aiGeomKey = useMemo(() => {
     if (!activePhoto) return '';
     const { rotate_deg, crop_x, crop_y, crop_w, crop_h } = activeEdit.adjust;
@@ -398,9 +424,10 @@ export const ImageViewport: React.FC = () => {
     );
   }, [activeEdit.adjust, activeEdit.beauty, activeEdit.enhance, showFaceBoxes, manualFaceMode]);
 
-  // Dynamic required preview edge from zoom, viewport, source dimensions, DPR, and GPU MAX_TEXTURE_SIZE
+  // Tính độ phân giải preview tối ưu theo zoom, DPR, GPU MAX_TEXTURE_SIZE và phân hạng thiết bị
   const resolutionPlan = useMemo(() => {
-    const maxTex = glEngineRef.current?.getMaxTextureSize() || 4096;
+    const gpuMaxTex = glEngineRef.current?.getMaxTextureSize() || 4096;
+    const effectiveMaxTex = Math.min(gpuMaxTex, deviceProfile.maxPreviewTextureEdge);
     return computeRequiredPreviewEdge({
       srcWidth: srcDims.width || uploadedDims.width,
       srcHeight: srcDims.height || uploadedDims.height,
@@ -408,19 +435,22 @@ export const ImageViewport: React.FC = () => {
       viewportWidth: viewportDims.width,
       viewportHeight: viewportDims.height,
       dpr: typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
-      maxTextureSize: maxTex,
+      maxTextureSize: effectiveMaxTex,
     });
-  }, [srcDims, uploadedDims, effectiveScale, viewportDims, textureVersion]);
+  }, [srcDims, uploadedDims, effectiveScale, viewportDims, textureVersion, deviceProfile]);
 
-  // Stage 1: Resolution-aware progressive image loading with debouncing, AbortController & LRU cache
+  // Giai đoạn 1: Nạp ảnh theo độ phân giải thực tế (debounce theo thiết bị + AbortController + LRU)
   useEffect(() => {
     if (!activePhoto) return;
     const reqEdge = resolutionPlan.targetEdge;
     const qMode: 'balanced' | 'maximum' = resolutionPlan.needsFullRawDetail ? 'maximum' : 'balanced';
     const rawWbMode = activePhoto.is_raw ? activeEdit.xmp.wb_mode || 'as_shot' : 'as_shot';
-    const rawWbKelvin = activePhoto.is_raw && rawWbMode === 'custom' ? activeEdit.xmp.wb_kelvin || 5500 : undefined;
+    const rawWbKelvin =
+      activePhoto.is_raw && rawWbMode === 'custom' ? activeEdit.xmp.wb_kelvin || 5500 : undefined;
     const colorFetchSig = `${assumedInputProfile}|${rawWbMode}|${rawWbKelvin ?? ''}`;
-    const cacheKey = `${activePhoto.path}|${activePhoto.mtime}|${reqEdge}|${colorFetchSig}|${needsBackendBase ? aiGeomKey : 'direct'}`;
+    const cacheKey = `${activePhoto.path}|${activePhoto.mtime}|${reqEdge}|${colorFetchSig}|${
+      needsBackendBase ? aiGeomKey : 'direct'
+    }`;
 
     const applyLoadedImage = (img: HTMLImageElement, edge: number) => {
       if (!glEngineRef.current) return;
@@ -433,7 +463,6 @@ export const ImageViewport: React.FC = () => {
       setUpgradingHiRes(false);
     };
 
-    // Instant LRU cache hit -> zero network/decode latency
     const cached = previewImageCache.get(cacheKey);
     if (cached) {
       applyLoadedImage(cached, reqEdge);
@@ -442,7 +471,7 @@ export const ImageViewport: React.FC = () => {
 
     const controller = new AbortController();
     const isUpgrade = textureVersion > 0 && reqEdge > loadedEdge;
-    const debounceMs = isUpgrade ? 140 : needsBackendBase ? 60 : 0;
+    const debounceMs = isUpgrade ? deviceProfile.zoomUpgradeDebounceMs : needsBackendBase ? 60 : 0;
 
     const timer = setTimeout(async () => {
       if (isUpgrade) setUpgradingHiRes(true);
@@ -530,9 +559,10 @@ export const ImageViewport: React.FC = () => {
     assumedInputProfile,
     activeEdit.xmp.wb_mode,
     activeEdit.xmp.wb_kelvin,
+    deviceProfile.zoomUpgradeDebounceMs,
   ]);
 
-  // Stage 2: 120 FPS Instant WebGL2 GPU Color + 3D LUT + Local Masks Render + Web Worker Live Histogram
+  // Giai đoạn 2: Vẽ WebGL2 thời gian thực + gửi mẫu Histogram có điều tiết theo phân hạng thiết bị
   useEffect(() => {
     if (!glEngineRef.current || textureVersion === 0) return;
     const raf = requestAnimationFrame(() => {
@@ -554,17 +584,34 @@ export const ImageViewport: React.FC = () => {
       );
       setGpuMs(ms);
 
-      // Update PixiJS GPU crop grid when cropMode is active
       if (pixiStageRef.current && canvasRef.current) {
         pixiStageRef.current.updateFromWebGLCanvas(canvasRef.current, 1, 0, 0, cropMode);
       }
 
-      // Compute 256-bin RGB Histogram off the main thread in Web Worker!
+      // Điều tiết (throttle + trailing flush) việc đọc pixel Histogram để tránh khựng GPU tích hợp
       if (histogramEnabled && workerRef.current) {
-        const rgba = glEngineRef.current.sampleHistogramPixels();
-        if (rgba) {
-          const id = ++histReqRef.current;
-          workerRef.current.postMessage({ id, type: 'histogram', rgba }, [rgba.buffer]);
+        const dispatchHistogram = () => {
+          if (!glEngineRef.current || !workerRef.current) return;
+          const rgba = glEngineRef.current.sampleHistogramPixels();
+          if (rgba) {
+            const id = ++histReqRef.current;
+            workerRef.current.postMessage({ id, type: 'histogram', rgba }, [rgba.buffer]);
+            lastHistSentRef.current = performance.now();
+          }
+        };
+        const elapsed = performance.now() - lastHistSentRef.current;
+        if (elapsed >= deviceProfile.histogramIntervalMs) {
+          if (histTrailingTimerRef.current) {
+            clearTimeout(histTrailingTimerRef.current);
+            histTrailingTimerRef.current = null;
+          }
+          dispatchHistogram();
+        } else {
+          if (histTrailingTimerRef.current) clearTimeout(histTrailingTimerRef.current);
+          histTrailingTimerRef.current = setTimeout(() => {
+            histTrailingTimerRef.current = null;
+            dispatchHistogram();
+          }, deviceProfile.histogramIntervalMs - elapsed);
         }
       }
     });
@@ -583,6 +630,7 @@ export const ImageViewport: React.FC = () => {
     softProofEnabled,
     softProofProfile,
     softProofGamutWarning,
+    deviceProfile.histogramIntervalMs,
   ]);
 
   const handleOpenAlbum = async () => {
@@ -636,9 +684,9 @@ export const ImageViewport: React.FC = () => {
     }
     const w = ratio >= 1 ? 1 : ratio;
     const h = ratio >= 1 ? 1 / ratio : 1;
-    const scale = Math.min(1 / w, 1 / h);
-    const cw = Math.min(1, w * scale * 0.92);
-    const ch = Math.min(1, h * scale * 0.92);
+    const s = Math.min(1 / w, 1 / h);
+    const cw = Math.min(1, w * s * 0.92);
+    const ch = Math.min(1, h * s * 0.92);
     updateActiveAdjust({
       crop_x: (1 - cw) / 2,
       crop_y: (1 - ch) / 2,
@@ -667,11 +715,7 @@ export const ImageViewport: React.FC = () => {
     [activeEdit.masks, selectedMaskId]
   );
 
-  const startMaskHandleDrag = (
-    e: React.PointerEvent,
-    kind: NonNullable<typeof maskDragRef.current>['kind'],
-    mask: LocalMask
-  ) => {
+  const startMaskHandleDrag = (e: React.PointerEvent, kind: MaskDragKind, mask: LocalMask) => {
     e.stopPropagation();
     e.preventDefault();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -689,7 +733,7 @@ export const ImageViewport: React.FC = () => {
   const handleStagePointerDown = (e: React.PointerEvent) => {
     if (draggingSplitRef.current || e.button !== 0) return;
 
-    // 0. Point Color Eyedropper Mode (sample 3x3 pixel neighborhood directly from source image!)
+    // 0. Chế độ ống hút Điểm màu 3D (lấy trung bình vùng 3×3 từ ảnh nguồn)
     if (pointColorEyedropperActive && stageRef.current && glEngineRef.current) {
       const rect = stageRef.current.getBoundingClientRect();
       if (
@@ -715,15 +759,13 @@ export const ImageViewport: React.FC = () => {
             sat_range: 50,
             lum_range: 50,
           });
-          if (created) {
-            showToast(`Đã lấy mẫu Điểm màu (${created.name}).`);
-          }
+          if (created) showToast(`Đã lấy mẫu Điểm màu (${created.name}).`);
         }
         return;
       }
     }
 
-    // 1. Mask drawing mode (Pointer Capture ensures drag never drops outside canvas)
+    // 1. Chế độ vẽ Mặt nạ cục bộ (dùng Pointer Capture để không bị đứt thao tác khi ra ngoài mép)
     if (activeMaskTool && stageRef.current) {
       const rect = stageRef.current.getBoundingClientRect();
       if (
@@ -752,7 +794,7 @@ export const ImageViewport: React.FC = () => {
       }
     }
 
-    // 2. Manual face box drawing
+    // 2. Chế độ khoanh khuôn mặt thủ công
     if (manualFaceMode && stageRef.current) {
       const rect = stageRef.current.getBoundingClientRect();
       if (
@@ -770,7 +812,7 @@ export const ImageViewport: React.FC = () => {
       }
     }
 
-    // 3. Pan when zoomed beyond Fit
+    // 3. Kéo di chuyển ảnh khi đang phóng to vượt mức Vừa khung
     if (effectiveScale > fitScale * 1.01) {
       e.preventDefault();
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -863,11 +905,9 @@ export const ImageViewport: React.FC = () => {
     }
 
     if (isPanning) {
-      const dx = e.clientX - panStartRef.current.mouseX;
-      const dy = e.clientY - panStartRef.current.mouseY;
       setPan({
-        x: panStartRef.current.panX + dx,
-        y: panStartRef.current.panY + dy,
+        x: panStartRef.current.panX + (e.clientX - panStartRef.current.mouseX),
+        y: panStartRef.current.panY + (e.clientY - panStartRef.current.mouseY),
       });
     }
   };
@@ -884,18 +924,14 @@ export const ImageViewport: React.FC = () => {
           draftMask.type === 'linear'
             ? Math.hypot(g.x2 - g.x1, g.y2 - g.y1) >= 0.03
             : g.rx >= 0.02 && g.ry >= 0.02;
-        if (valid) {
-          addLocalMask(draftMask.type, g);
-        }
+        if (valid) addLocalMask(draftMask.type, g);
       }
       maskDragRef.current = null;
       setDraftMask(null);
     }
 
     if (drawingFaceStartRef.current && draftFace) {
-      if (draftFace.w >= 0.02 && draftFace.h >= 0.02) {
-        addManualFace(draftFace);
-      }
+      if (draftFace.w >= 0.02 && draftFace.h >= 0.02) addManualFace(draftFace);
     }
     drawingFaceStartRef.current = null;
     setDraftFace(null);
@@ -910,53 +946,18 @@ export const ImageViewport: React.FC = () => {
       setPan({ x: 0, y: 0 });
     } else {
       setZoomMode('custom');
-      setScale(1.0); // Native 100% 1:1 pixels!
+      setScale(1.0);
     }
   };
 
   if (!activePhoto) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center bg-[var(--viewer-bg)] p-8 text-center">
-        <input
-          id="viewport-upload-input"
-          name="viewport-upload-input"
-          ref={fileInputRef}
-          type="file"
-          multiple
-          accept="image/*,.cr2,.cr3,.nef,.arw,.dng,.raf,.orf,.rw2"
-          onChange={handleFileInputChange}
-          className="hidden"
-        />
-        <div className="max-w-lg bg-[#161B22] border border-[#262E3D] rounded-2xl p-8 shadow-2xl space-y-5">
-          <div className="w-14 h-14 rounded-2xl bg-[#1E3A5F]/50 border border-[#3B82F6]/30 text-[#60A5FA] flex items-center justify-center mx-auto">
-            <UploadCloud className="w-7 h-7" />
-          </div>
-          <div className="space-y-1.5">
-            <h2 className="text-base font-bold text-[#F3F4F6]">Bắt đầu chỉnh sửa Album ảnh</h2>
-            <p className="text-xs text-[#9CA3AF] leading-relaxed">
-              Chọn cả <b className="text-[#E5E7EB]">thư mục làm Album</b> (giống Lightroom) hoặc{' '}
-              <b className="text-[#E5E7EB]">tải ảnh trực tiếp lên</b> (JPEG, PNG, RAW). Bạn cũng có
-              thể kéo thả ảnh hoặc thư mục thẳng vào cửa sổ này.
-            </p>
-          </div>
-          <div className="flex items-center justify-center gap-2.5 flex-wrap">
-            <button
-              onClick={handleOpenAlbum}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs font-semibold shadow-sm transition-colors"
-            >
-              <FolderOpen className="w-4 h-4" />
-              Chọn thư mục Album
-            </button>
-            <button
-              onClick={handleUploadDirect}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#1E2530] hover:bg-[#262F3D] text-[#F3F4F6] border border-[#364152] text-xs font-semibold shadow-sm transition-colors"
-            >
-              <ImagePlus className="w-4 h-4 text-[#60A5FA]" />
-              Tải ảnh trực tiếp lên
-            </button>
-          </div>
-        </div>
-      </div>
+      <ViewportEmptyState
+        fileInputRef={fileInputRef}
+        onFileInputChange={handleFileInputChange}
+        onOpenAlbum={handleOpenAlbum}
+        onUploadDirect={handleUploadDirect}
+      />
     );
   }
 
@@ -982,7 +983,7 @@ export const ImageViewport: React.FC = () => {
       onPointerUp={handleStagePointerUp}
       onPointerCancel={handleStagePointerUp}
     >
-      {/* Point Color Eyedropper Mode Banner */}
+      {/* Banner thông báo chế độ tương tác đang bật */}
       {pointColorEyedropperActive && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
@@ -999,7 +1000,7 @@ export const ImageViewport: React.FC = () => {
           </button>
         </div>
       )}
-      {/* Soft Proofing Active Badge */}
+
       {softProofEnabled && !holdOriginal && !pointColorEyedropperActive && !activeMaskTool && (
         <div className="absolute top-3 left-3 z-30 px-2.5 py-1 rounded-lg bg-[#11222B]/90 border border-[#06B6D4]/40 text-[#A5F3FC] text-[10.5px] font-semibold pointer-events-none shadow-md">
           Xem thử màu in/xuất:{' '}
@@ -1013,14 +1014,22 @@ export const ImageViewport: React.FC = () => {
           {softProofGamutWarning ? ' • Cảnh báo vượt dải màu' : ''}
         </div>
       )}
-      {/* Mask Drawing Mode Banner */}
+
       {activeMaskTool && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
           className="absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-[#11222B]/95 border border-[#06B6D4]/45 backdrop-blur text-white shadow-lg rounded-xl px-3.5 py-2 flex items-center gap-3 text-xs"
         >
           <span>
-            <b>Vẽ mặt nạ ({activeMaskTool === 'radial' ? 'Tròn / Elip' : activeMaskTool === 'rectangle' ? 'Chữ nhật' : 'Chuyển sắc tuyến tính'}):</b>{' '}
+            <b>
+              Vẽ mặt nạ (
+              {activeMaskTool === 'radial'
+                ? 'Tròn / Elip'
+                : activeMaskTool === 'rectangle'
+                ? 'Chữ nhật'
+                : 'Chuyển sắc tuyến tính'}
+              ):
+            </b>{' '}
             Kéo chuột trực tiếp trên ảnh để tạo vùng chỉnh sửa cục bộ
           </span>
           <button
@@ -1031,7 +1040,7 @@ export const ImageViewport: React.FC = () => {
           </button>
         </div>
       )}
-      {/* Manual Face Drawing Banner */}
+
       {manualFaceMode && (
         <div
           onMouseDown={(e) => e.stopPropagation()}
@@ -1051,93 +1060,29 @@ export const ImageViewport: React.FC = () => {
         </div>
       )}
 
-      {/* Crop Toolbar Overlay */}
       {cropMode && (
-        <div
-          onMouseDown={(e) => e.stopPropagation()}
-          className="absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-[#161B22]/95 backdrop-blur border border-[#364152] shadow-2xl rounded-xl px-3 py-2 flex items-center gap-2 text-xs text-[#E5E7EB] whitespace-nowrap"
-        >
-          <span className="font-semibold text-[#F3F4F6] mr-1">Cắt &amp; Xoay:</span>
-          <button
-            onClick={() =>
-              updateActiveAdjust({ rotate_deg: (activeEdit.adjust.rotate_deg - 90) % 360 })
-            }
-            className="p-1.5 rounded-lg hover:bg-[#262F3D]"
-            title="Xoay trái 90°"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={() =>
-              updateActiveAdjust({ rotate_deg: (activeEdit.adjust.rotate_deg + 90) % 360 })
-            }
-            className="p-1.5 rounded-lg hover:bg-[#262F3D]"
-            title="Xoay phải 90°"
-          >
-            <RotateCw className="w-3.5 h-3.5" />
-          </button>
-          <div className="h-4 w-px bg-[#364152]" />
-          {[
-            { label: 'Gốc', ratio: null },
-            { label: '1:1', ratio: 1 },
-            { label: '4:5', ratio: 4 / 5 },
-            { label: '2:3', ratio: 2 / 3 },
-            { label: '16:9', ratio: 16 / 9 },
-          ].map((opt) => (
-            <button
-              key={opt.label}
-              onClick={() => applyAspectCrop(opt.ratio)}
-              className="px-2 py-1 rounded-md bg-[#1E2530] hover:bg-[#262F3D] hover:text-[#60A5FA] border border-[#262E3D] font-medium"
-            >
-              {opt.label}
-            </button>
-          ))}
-          <div className="h-4 w-px bg-[#364152]" />
-          <div className="flex items-center gap-0.5 bg-[#0D1117] p-0.5 rounded-md border border-[#262E3D]">
-            {(
-              [
-                ['thirds', 'Lưới 1/3'],
-                ['diagonal', 'Chéo'],
-                ['none', 'Tắt lưới'],
-              ] as const
-            ).map(([gKey, gLabel]) => (
-              <button
-                key={gKey}
-                onClick={() => setCropGuide(gKey)}
-                className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium transition-colors ${
-                  cropGuide === gKey
-                    ? 'bg-[#1E2530] text-[#F3F4F6]'
-                    : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
-                }`}
-              >
-                {gLabel}
-              </button>
-            ))}
-          </div>
-          <button
-            onClick={() => setCropMode(false)}
-            className="mg-btn ml-1 px-2.5 py-1 rounded-md bg-[#3B82F6] hover:bg-[#2563EB] text-white font-medium"
-          >
-            Xong
-          </button>
-        </div>
+        <ViewportCropToolbar
+          rotateDeg={activeEdit.adjust.rotate_deg}
+          cropGuide={cropGuide}
+          onRotate={(nextDeg) => updateActiveAdjust({ rotate_deg: nextDeg })}
+          onApplyAspectCrop={applyAspectCrop}
+          onChangeCropGuide={setCropGuide}
+          onDone={() => setCropMode(false)}
+        />
       )}
 
-      {/* Hold-Space Original Indicator */}
       {holdOriginal && (
         <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 px-3 py-1 rounded-full bg-black/80 border border-white/15 text-white text-xs font-semibold pointer-events-none shadow-lg">
           Đang xem Ảnh gốc (thả phím Space để quay lại)
         </div>
       )}
 
-      {/* Live Hover Preset Preview Pill (non-destructive) */}
       {previewPreset && !holdOriginal && (
         <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 px-3 py-1 rounded-full bg-[#1E3A5F]/95 border border-[#3B82F6]/50 text-[#DBEAFE] text-xs font-semibold pointer-events-none shadow-lg">
           Xem trước: {previewPreset.name}
         </div>
       )}
 
-      {/* Subtle Photo Loading / Hi-Res Upgrade Feedback */}
       {(imageLoading || upgradingHiRes) && !aiBusy && (
         <div className="absolute top-3 right-3 z-30 px-2.5 py-1 rounded-lg bg-[#161B22]/90 border border-[#262E3D] text-[#D1D5DB] text-[11px] font-medium flex items-center gap-1.5 pointer-events-none shadow-md">
           <Loader2 className="w-3 h-3 animate-spin text-[#06B6D4]" />
@@ -1145,7 +1090,7 @@ export const ImageViewport: React.FC = () => {
         </div>
       )}
 
-      {/* Main WebGL2 120FPS Image Stage (true native-pixel scale) */}
+      {/* Vùng Canvas WebGL2 120 FPS theo tỷ lệ pixel gốc thực tế */}
       <div
         className="flex-1 flex items-center justify-center p-5 overflow-hidden"
         onDoubleClick={handleDoubleClick}
@@ -1161,46 +1106,18 @@ export const ImageViewport: React.FC = () => {
             transform: `translate3d(${pan.x}px, ${pan.y}px, 0)`,
           }}
         >
-          {/* Real-time 120 FPS WebGL2 GPU Canvas */}
-          <canvas
-            ref={canvasRef}
-            className="w-full h-full block select-none"
-          />
+          <canvas ref={canvasRef} className="w-full h-full block select-none" />
 
-          {/* PixiJS v8 GPU Overlay Host (Crop Rule-of-Thirds Vector Grid) */}
           <div
             ref={pixiHostRef}
-            className={`absolute inset-0 pointer-events-none ${cropMode && cropGuide === 'thirds' ? 'opacity-100' : 'opacity-0'}`}
+            className={`absolute inset-0 pointer-events-none ${
+              cropMode && cropGuide === 'thirds' ? 'opacity-100' : 'opacity-0'
+            }`}
           />
 
-          {/* Crisp SVG Composition Guide Overlay during Crop Mode */}
-          {cropMode && cropGuide !== 'none' && (
-            <svg
-              viewBox="0 0 100 100"
-              preserveAspectRatio="none"
-              className="absolute inset-0 w-full h-full pointer-events-none z-10"
-              aria-hidden="true"
-            >
-              {cropGuide === 'thirds' ? (
-                <>
-                  <line x1="33.33" y1="0" x2="33.33" y2="100" stroke="rgba(255,255,255,0.45)" strokeWidth="0.35" />
-                  <line x1="66.66" y1="0" x2="66.66" y2="100" stroke="rgba(255,255,255,0.45)" strokeWidth="0.35" />
-                  <line x1="0" y1="33.33" x2="100" y2="33.33" stroke="rgba(255,255,255,0.45)" strokeWidth="0.35" />
-                  <line x1="0" y1="66.66" x2="100" y2="66.66" stroke="rgba(255,255,255,0.45)" strokeWidth="0.35" />
-                </>
-              ) : (
-                <>
-                  <line x1="0" y1="0" x2="100" y2="100" stroke="rgba(255,255,255,0.45)" strokeWidth="0.35" />
-                  <line x1="100" y1="0" x2="0" y2="100" stroke="rgba(255,255,255,0.45)" strokeWidth="0.35" />
-                  <line x1="50" y1="0" x2="50" y2="100" stroke="rgba(255,255,255,0.25)" strokeWidth="0.3" strokeDasharray="2 2" />
-                  <line x1="0" y1="50" x2="100" y2="50" stroke="rgba(255,255,255,0.25)" strokeWidth="0.3" strokeDasharray="2 2" />
-                </>
-              )}
-              <rect x="0.2" y="0.2" width="99.6" height="99.6" fill="none" stroke="rgba(255,255,255,0.65)" strokeWidth="0.45" />
-            </svg>
-          )}
+          {cropMode && <ViewportCropGuideOverlay cropGuide={cropGuide} />}
 
-          {/* Before/After Comparison Overlay (uses SAME resolution tier as edited canvas!) */}
+          {/* So sánh Trước/Sau dùng cùng độ phân giải với ảnh đang xem */}
           {compareMode && !holdOriginal && (
             <>
               <div
@@ -1247,464 +1164,53 @@ export const ImageViewport: React.FC = () => {
             </>
           )}
 
-          {/* Interactive Local Mask Overlay & Handles (1:1 pixel viewBox -> crisp hairlines & perfectly round handles) */}
-          {showMaskOverlay && !holdOriginal && (draftMask || (selectedMask && selectedMask.show_overlay)) && (() => {
-            const activeObj = draftMask
-              ? { id: 'draft', type: draftMask.type, geometry: draftMask.geometry, feather: 50, isDraft: true }
-              : {
-                  id: selectedMask!.id,
-                  type: selectedMask!.type,
-                  geometry: selectedMask!.geometry,
-                  feather: selectedMask!.feather,
-                  isDraft: false,
-                };
-            const g = activeObj.geometry;
-            const W = stageDisplayW;
-            const H = stageDisplayH;
-            const cx = g.cx * W;
-            const cy = g.cy * H;
-            const rx = g.rx * W;
-            const ry = g.ry * H;
-            const x1 = g.x1 * W;
-            const y1 = g.y1 * H;
-            const x2 = g.x2 * W;
-            const y2 = g.y2 * H;
-            const fFrac = Math.max(0.05, 1 - (activeObj.feather / 100) * 0.85);
-            const handleR = 4.5;
-            const centerR = 5;
-            return (
-              <svg
-                viewBox={`0 0 ${W} ${H}`}
-                width={W}
-                height={H}
-                className="absolute inset-0 w-full h-full pointer-events-none z-20 overflow-visible"
-              >
-                <defs>
-                  <filter id="mg-mask-handle-shadow" x="-50%" y="-50%" width="200%" height="200%">
-                    <feDropShadow dx="0" dy="1" stdDeviation="1.2" floodColor="#000000" floodOpacity="0.55" />
-                  </filter>
-                </defs>
-                {activeObj.type === 'linear' ? (
-                  <>
-                    <line
-                      x1={x1}
-                      y1={y1}
-                      x2={x2}
-                      y2={y2}
-                      stroke="rgba(0,0,0,0.45)"
-                      strokeWidth="2.5"
-                    />
-                    <line
-                      x1={x1}
-                      y1={y1}
-                      x2={x2}
-                      y2={y2}
-                      stroke="#06B6D4"
-                      strokeWidth="1.25"
-                      strokeDasharray="5 4"
-                    />
-                    <circle
-                      cx={x1}
-                      cy={y1}
-                      r={centerR}
-                      fill="#06B6D4"
-                      stroke="#FFFFFF"
-                      strokeWidth="1.5"
-                      filter="url(#mg-mask-handle-shadow)"
-                      className={activeObj.isDraft ? '' : 'pointer-events-auto cursor-move'}
-                      onPointerDown={(e) => !activeObj.isDraft && selectedMask && startMaskHandleDrag(e, 'linear-start', selectedMask)}
-                    />
-                    <circle
-                      cx={x2}
-                      cy={y2}
-                      r={centerR}
-                      fill="#3B82F6"
-                      stroke="#FFFFFF"
-                      strokeWidth="1.5"
-                      filter="url(#mg-mask-handle-shadow)"
-                      className={activeObj.isDraft ? '' : 'pointer-events-auto cursor-move'}
-                      onPointerDown={(e) => !activeObj.isDraft && selectedMask && startMaskHandleDrag(e, 'linear-end', selectedMask)}
-                    />
-                  </>
-                ) : (
-                  <g transform={`rotate(${g.rotation || 0} ${cx} ${cy})`}>
-                    {activeObj.type === 'radial' ? (
-                      <>
-                        <ellipse
-                          cx={cx}
-                          cy={cy}
-                          rx={rx}
-                          ry={ry}
-                          fill="rgba(6, 182, 212, 0.08)"
-                          stroke="rgba(0, 0, 0, 0.4)"
-                          strokeWidth="2.5"
-                          className={activeObj.isDraft ? '' : 'pointer-events-auto cursor-move'}
-                          onPointerDown={(e) => !activeObj.isDraft && selectedMask && startMaskHandleDrag(e, 'move', selectedMask)}
-                        />
-                        <ellipse
-                          cx={cx}
-                          cy={cy}
-                          rx={rx}
-                          ry={ry}
-                          fill="none"
-                          stroke="#3B82F6"
-                          strokeWidth="1.25"
-                        />
-                        <ellipse
-                          cx={cx}
-                          cy={cy}
-                          rx={rx * fFrac}
-                          ry={ry * fFrac}
-                          fill="none"
-                          stroke="rgba(6, 182, 212, 0.8)"
-                          strokeWidth="1"
-                          strokeDasharray="4 4"
-                        />
-                      </>
-                    ) : (
-                      <>
-                        <rect
-                          x={cx - rx}
-                          y={cy - ry}
-                          width={rx * 2}
-                          height={ry * 2}
-                          fill="rgba(6, 182, 212, 0.08)"
-                          stroke="rgba(0, 0, 0, 0.4)"
-                          strokeWidth="2.5"
-                          className={activeObj.isDraft ? '' : 'pointer-events-auto cursor-move'}
-                          onPointerDown={(e) => !activeObj.isDraft && selectedMask && startMaskHandleDrag(e, 'move', selectedMask)}
-                        />
-                        <rect
-                          x={cx - rx}
-                          y={cy - ry}
-                          width={rx * 2}
-                          height={ry * 2}
-                          fill="none"
-                          stroke="#3B82F6"
-                          strokeWidth="1.25"
-                        />
-                        <rect
-                          x={cx - rx * fFrac}
-                          y={cy - ry * fFrac}
-                          width={rx * 2 * fFrac}
-                          height={ry * 2 * fFrac}
-                          fill="none"
-                          stroke="rgba(6, 182, 212, 0.8)"
-                          strokeWidth="1"
-                          strokeDasharray="4 4"
-                        />
-                      </>
-                    )}
-
-                    {/* Perfectly round Center, Resize (E/W/N/S) & Rotate Handles */}
-                    {!activeObj.isDraft && selectedMask && (
-                      <g filter="url(#mg-mask-handle-shadow)">
-                        <circle
-                          cx={cx}
-                          cy={cy}
-                          r={centerR}
-                          fill="#3B82F6"
-                          stroke="#FFFFFF"
-                          strokeWidth="1.5"
-                          className="pointer-events-auto cursor-move"
-                          onPointerDown={(e) => startMaskHandleDrag(e, 'move', selectedMask)}
-                        />
-                        <circle
-                          cx={cx + rx}
-                          cy={cy}
-                          r={handleR}
-                          fill="#FFFFFF"
-                          stroke="#3B82F6"
-                          strokeWidth="1.5"
-                          className="pointer-events-auto cursor-ew-resize"
-                          onPointerDown={(e) => startMaskHandleDrag(e, 'resize-e', selectedMask)}
-                        />
-                        <circle
-                          cx={cx - rx}
-                          cy={cy}
-                          r={handleR}
-                          fill="#FFFFFF"
-                          stroke="#3B82F6"
-                          strokeWidth="1.5"
-                          className="pointer-events-auto cursor-ew-resize"
-                          onPointerDown={(e) => startMaskHandleDrag(e, 'resize-w', selectedMask)}
-                        />
-                        <circle
-                          cx={cx}
-                          cy={cy - ry}
-                          r={handleR}
-                          fill="#FFFFFF"
-                          stroke="#3B82F6"
-                          strokeWidth="1.5"
-                          className="pointer-events-auto cursor-ns-resize"
-                          onPointerDown={(e) => startMaskHandleDrag(e, 'resize-n', selectedMask)}
-                        />
-                        <circle
-                          cx={cx}
-                          cy={cy + ry}
-                          r={handleR}
-                          fill="#FFFFFF"
-                          stroke="#3B82F6"
-                          strokeWidth="1.5"
-                          className="pointer-events-auto cursor-ns-resize"
-                          onPointerDown={(e) => startMaskHandleDrag(e, 'resize-s', selectedMask)}
-                        />
-                        {/* Rotation Handle 18px above top edge */}
-                        <line
-                          x1={cx}
-                          y1={cy - ry - handleR}
-                          x2={cx}
-                          y2={cy - ry - 18}
-                          stroke="#06B6D4"
-                          strokeWidth="1.25"
-                        />
-                        <circle
-                          cx={cx}
-                          cy={cy - ry - 22}
-                          r={handleR}
-                          fill="#06B6D4"
-                          stroke="#FFFFFF"
-                          strokeWidth="1.5"
-                          className="pointer-events-auto cursor-grab"
-                          onPointerDown={(e) => startMaskHandleDrag(e, 'rotate', selectedMask)}
-                        />
-                      </g>
-                    )}
-                  </g>
-                )}
-              </svg>
-            );
-          })()}
-
-          {/* Face Detection, Selection & Manual Face Overlay */}
-          {(showFaceBoxes || manualFaceMode) &&
-            detectedFaces.map((f, idx) => {
-              const isSel = f.selected !== false;
-              return (
-                <div
-                  key={idx}
-                  onMouseDown={(e) => {
-                    if (!manualFaceMode) e.stopPropagation();
-                  }}
-                  onClick={(e) => {
-                    if (manualFaceMode) return;
-                    e.stopPropagation();
-                    toggleFaceSelected(f);
-                  }}
-                  onDoubleClick={(e) => {
-                    if (manualFaceMode) return;
-                    e.stopPropagation();
-                    selectOnlyFace(f);
-                  }}
-                  style={{
-                    left: `${f.x * 100}%`,
-                    top: `${f.y * 100}%`,
-                    width: `${f.w * 100}%`,
-                    height: `${f.h * 100}%`,
-                  }}
-                  title="Bấm vào khung: Chọn / Bỏ chọn chỉnh sửa mặt này • Nhấp đúp: Chỉ sửa mặt này"
-                  className={`absolute rounded-lg transition-all ${
-                    manualFaceMode ? 'pointer-events-none' : 'pointer-events-auto cursor-pointer'
-                  } ${
-                    !isSel
-                      ? 'border-2 border-dashed border-gray-300/90 bg-black/15 opacity-75 hover:opacity-100'
-                      : f.is_manual
-                      ? 'border-2 border-emerald-500 shadow-[0_0_0_1px_rgba(255,255,255,0.85)] hover:bg-emerald-500/10'
-                      : 'border-2 border-[#2563EB] shadow-[0_0_0_1px_rgba(255,255,255,0.85)] hover:bg-[#2563EB]/10'
-                  }`}
-                >
-                  <div
-                    className={`absolute -top-5 left-0 px-1.5 py-0.5 rounded text-white text-[10px] font-semibold whitespace-nowrap flex items-center gap-1 shadow-sm ${
-                      !isSel
-                        ? 'bg-gray-600/90'
-                        : f.is_manual
-                        ? 'bg-emerald-600'
-                        : 'bg-[#2563EB]'
-                    }`}
-                  >
-                    {isSel && <Check className="w-2.5 h-2.5" />}
-                    <span>
-                      {!isSel
-                        ? `Mặt #${idx + 1} (Bỏ qua)`
-                        : f.is_manual
-                        ? `Thủ công #${idx + 1}`
-                        : `Mặt #${idx + 1}${
-                            f.confidence ? ` • ${Math.round(f.confidence * 100)}%` : ''
-                          }`}
-                    </span>
-                    <button
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        removeOrExcludeFace(f);
-                      }}
-                      className="pointer-events-auto hover:bg-black/30 rounded p-0.5 ml-0.5"
-                      title="Xóa hẳn khung này"
-                    >
-                      <X className="w-2.5 h-2.5" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-
-          {/* Live Draft Box while user drags manual face rectangle */}
-          {draftFace && (
-            <div
-              style={{
-                left: `${draftFace.x * 100}%`,
-                top: `${draftFace.y * 100}%`,
-                width: `${draftFace.w * 100}%`,
-                height: `${draftFace.h * 100}%`,
-              }}
-              className="absolute border-2 border-dashed border-emerald-400 bg-emerald-400/15 rounded-lg pointer-events-none"
+          {showMaskOverlay && !holdOriginal && (
+            <ViewportMaskOverlay
+              stageDisplayW={stageDisplayW}
+              stageDisplayH={stageDisplayH}
+              draftMask={draftMask}
+              selectedMask={selectedMask}
+              onStartHandleDrag={startMaskHandleDrag}
             />
           )}
+
+          <ViewportFaceOverlay
+            visible={showFaceBoxes || manualFaceMode}
+            manualFaceMode={manualFaceMode}
+            detectedFaces={detectedFaces}
+            draftFace={draftFace}
+            onToggleFaceSelected={toggleFaceSelected}
+            onSelectOnlyFace={selectOnlyFace}
+            onRemoveOrExcludeFace={removeOrExcludeFace}
+          />
         </div>
       </div>
 
-      {/* Bottom Floating Status & Zoom Controls (uniform height, zero wrapping at 1280px) */}
-      <div
-        onMouseDown={(e) => e.stopPropagation()}
-        className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none"
-      >
-        <div className="pointer-events-auto h-7 flex items-center gap-2 bg-[#161B22]/90 backdrop-blur border border-[#262E3D] px-2.5 rounded-lg shadow-lg text-[11px] text-[#9CA3AF] whitespace-nowrap min-w-0">
-          <span className="font-semibold text-[#F3F4F6] max-w-[150px] xl:max-w-[200px] truncate">
-            {activePhoto.name}
-          </span>
-          {activePhoto.is_raw && (
-            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold text-[10px] shrink-0">
-              RAW
-            </span>
-          )}
-          {aiBusy ? (
-            <span className="flex items-center gap-1 text-[#06B6D4] font-medium shrink-0">
-              <Loader2 className="w-3 h-3 animate-spin" />
-              Đang xử lý AI...
-            </span>
-          ) : (
-            <span className="flex items-center gap-1 text-emerald-400 font-semibold shrink-0">
-              <Zap className="w-3 h-3" />
-              {gpuMs > 0 ? `${gpuMs} ms` : 'Sẵn sàng'}
-              {renderElapsedMs > 0 && needsBackendBase ? ` (AI ${renderElapsedMs} ms)` : ''}
-            </span>
-          )}
-          {uploadedDims.width > 0 && (
-            <span
-              className="hidden xl:inline text-[10.5px] text-[#9CA3AF] tabular-nums border-l border-[#262E3D] pl-2"
-              title={`Đang hiển thị texture ${uploadedDims.width}×${uploadedDims.height} px${srcDims.width ? ` / Ảnh gốc ${srcDims.width}×${srcDims.height} px` : ''}`}
-            >
-              {uploadedDims.width}×{uploadedDims.height}
-            </span>
-          )}
-          <span className="hidden 2xl:inline text-[#6B7280] border-l border-[#262E3D] pl-2">
-            Ctrl + Cuộn: Phóng to/thu nhỏ • 0: Vừa khung • 1: 100% gốc • Giữ Space: Xem ảnh gốc
-          </span>
-        </div>
-
-        <div
-          onPointerDown={(e) => e.stopPropagation()}
-          className="pointer-events-auto h-7 flex items-center gap-0.5 bg-[#161B22]/90 backdrop-blur border border-[#262E3D] px-1 rounded-lg shadow-lg shrink-0"
-        >
-          <button
-            onClick={() => {
-              setZoomMode('fit');
-              setPan({ x: 0, y: 0 });
-            }}
-            className={`mg-btn text-[10.5px] font-medium px-1.5 py-0.5 rounded ${
-              zoomMode === 'fit' ? 'bg-[#3B82F6] text-white' : 'hover:bg-[#262F3D] text-[#D1D5DB]'
-            }`}
-            title="Vừa khung hình (Phím 0)"
-          >
-            Vừa khung
-          </button>
-          <button
-            onClick={() => {
-              setZoomMode('fill');
-              setPan({ x: 0, y: 0 });
-            }}
-            className={`mg-btn text-[10.5px] font-medium px-1.5 py-0.5 rounded ${
-              zoomMode === 'fill' ? 'bg-[#3B82F6] text-white' : 'hover:bg-[#262F3D] text-[#D1D5DB]'
-            }`}
-            title="Lấp đầy vùng xem ảnh"
-          >
-            Lấp đầy
-          </button>
-          <div className="h-3.5 w-px bg-[#262E3D] mx-0.5" />
-          <button
-            onClick={() => {
-              const next = Math.max(Math.min(0.1, fitScale * 0.5), +(effectiveScale / 1.25).toFixed(4));
-              setZoomMode('custom');
-              setScale(next);
-            }}
-            aria-label="Thu nhỏ"
-            className="mg-btn p-1 rounded hover:bg-[#262F3D] text-[#D1D5DB]"
-            title="Thu nhỏ"
-          >
-            <ZoomOut className="w-3.5 h-3.5" />
-          </button>
-          <select
-            aria-label="Mức phóng đại"
-            value={
-              zoomMode === 'fit'
-                ? 'fit'
-                : zoomMode === 'fill'
-                ? 'fill'
-                : [1, 2, 3, 4].includes(Number(effectiveScale.toFixed(2)))
-                ? String(Number(effectiveScale.toFixed(2)))
-                : 'custom'
-            }
-            onChange={(e) => {
-              const v = e.target.value;
-              if (v === 'fit') {
-                setZoomMode('fit');
-                setPan({ x: 0, y: 0 });
-              } else if (v === 'fill') {
-                setZoomMode('fill');
-                setPan({ x: 0, y: 0 });
-              } else if (v !== 'custom') {
-                setZoomMode('custom');
-                setScale(Number(v));
-              }
-            }}
-            className="bg-transparent text-[11px] font-semibold text-[#F3F4F6] px-1 py-0.5 rounded hover:bg-[#262F3D] outline-none tabular-nums cursor-pointer"
-            title="Tỷ lệ pixel gốc thực tế (100% = 1:1 pixel nguồn)"
-          >
-            <option value="fit">Vừa ({Math.round(fitScale * 100)}%)</option>
-            <option value="fill">Đầy ({Math.round(fillScale * 100)}%)</option>
-            <option value="1">100%</option>
-            <option value="2">200%</option>
-            <option value="3">300%</option>
-            <option value="4">400%</option>
-            {zoomMode === 'custom' && ![1, 2, 3, 4].includes(Number(effectiveScale.toFixed(2))) && (
-              <option value="custom">{Math.round(effectiveScale * 100)}%</option>
-            )}
-          </select>
-          <button
-            onClick={() => {
-              const next = Math.min(4.0, +(effectiveScale * 1.25).toFixed(4));
-              setZoomMode('custom');
-              setScale(next);
-            }}
-            aria-label="Phóng to"
-            className="mg-btn p-1 rounded hover:bg-[#262F3D] text-[#D1D5DB]"
-            title="Phóng to"
-          >
-            <ZoomIn className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={() => {
-              setZoomMode('custom');
-              setScale(1.0);
-            }}
-            aria-label="Tỷ lệ gốc 100%"
-            className="mg-btn p-1 rounded hover:bg-[#262F3D] text-[#D1D5DB]"
-            title="Xem đúng tỷ lệ gốc 100% (1:1 pixel, Phím 1)"
-          >
-            <Maximize2 className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
+      <ViewportStatusBar
+        activePhoto={activePhoto}
+        aiBusy={aiBusy}
+        gpuMs={gpuMs}
+        renderElapsedMs={renderElapsedMs}
+        needsBackendBase={needsBackendBase}
+        uploadedDims={uploadedDims}
+        srcDims={srcDims}
+        zoomMode={zoomMode}
+        fitScale={fitScale}
+        fillScale={fillScale}
+        effectiveScale={effectiveScale}
+        onSetFit={() => {
+          setZoomMode('fit');
+          setPan({ x: 0, y: 0 });
+        }}
+        onSetFill={() => {
+          setZoomMode('fill');
+          setPan({ x: 0, y: 0 });
+        }}
+        onSetCustomScale={(s) => {
+          setZoomMode('custom');
+          setScale(s);
+        }}
+      />
     </div>
   );
 };

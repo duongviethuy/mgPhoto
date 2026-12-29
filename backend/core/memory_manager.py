@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterator, Optional, Tuple
 
-from core.raw_decoder import RawDecodeProfile, is_raw_file
+from .raw_decoder import RawDecodeProfile, is_raw_file
 
 try:
     import psutil

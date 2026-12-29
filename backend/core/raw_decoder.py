@@ -28,7 +28,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-from core.icc_manager import (
+from .icc_manager import (
     PROFILE_LABELS_VI,
     encoded_rgb_to_srgb_display,
     encoded_rgb_to_working_linear,
