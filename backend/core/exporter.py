@@ -15,6 +15,15 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from core.icc_manager import (
+    M_LIN_SRGB_TO_REC2020,
+    apply_3x3,
+    encode_tiff_16bit_with_icc,
+    get_builtin_icc_bytes,
+    inject_png_iccp_chunk,
+    srgb_eotf,
+    working_linear_to_output_space,
+)
 from core.raw_decoder import ImageMetadata
 
 
@@ -42,6 +51,10 @@ class ExportSettings:
     watermark: WatermarkConfig = None  # type: ignore
     quality_mode: str = "maximum"  # "maximum" | "balanced"
     preserve_metadata: bool = True
+    color_space: str = "srgb"  # "srgb" | "adobe_rgb" | "display_p3" | "prophoto_rgb" | "custom_icc" | "preserve"
+    custom_icc_path: Optional[str] = None
+    bit_depth: int = 8  # 8 | 16 (JPG is always 8; PNG & TIFF support 8 or 16)
+    assumed_input_profile: str = "srgb"
 
     def __post_init__(self):
         if self.watermark is None:
@@ -335,6 +348,23 @@ def _atomic_save_pil(dest: Path, pil_img: Image.Image, save_kwargs: Dict) -> Non
         raise
 
 
+def _sanitize_exif_orientation_to_1(exif_bytes: Optional[bytes]) -> Optional[bytes]:
+    """Reset EXIF Orientation (Tag 274) to 1 after pixels have already been transposed,
+    preventing external viewers from double-rotating exported images!
+    """
+    if not exif_bytes:
+        return None
+    try:
+        ex = Image.Exif()
+        ex.load(exif_bytes)
+        if 274 in ex and ex[274] != 1:
+            ex[274] = 1
+            return ex.tobytes()
+        return exif_bytes
+    except Exception:
+        return exif_bytes
+
+
 def save_exported_image(
     rgb_float: np.ndarray,
     original_path: str | Path,
@@ -344,25 +374,48 @@ def save_exported_image(
     dest_path: Optional[Path] = None,
     prepared_watermark: Optional[PreparedWatermark] = None,
     metadata: Optional[ImageMetadata] = None,
+    is_linear_rec2020: bool = False,
 ) -> str:
-    """Encode and atomically write a processed image to disk.
-
-    Optimizations:
-      - Uses direct OpenCV imencode for JPEG/PNG when no watermark or EXIF/ICC requires Pillow.
-      - Supports 16-bit TIFF output preserving full 16-bit precision for RAW workflows.
-      - Uses localized watermark compositing (zero full-res RGBA overlay allocation).
-      - Atomic temp-file write + os.replace() prevents partial/corrupted files on cancel/crash.
-      - Never overwrites source RAW files.
+    """Transform from canonical Linear Rec.2020 working space into the requested Output Color
+    Profile (`sRGB`, `Adobe RGB (1998)`, `Display P3`, `ProPhoto RGB`, `Custom ICC`, or `Preserve`),
+    embed the matching ICC profile & sanitized EXIF metadata, and atomically write 8-bit or 16-bit
+    JPEG / PNG / TIFF to disk without ever overwriting source files.
     """
-    out = rgb_float
+    work_or_enc = np.asarray(rgb_float, dtype=np.float32)
     if settings.max_long_edge > 0:
-        h, w = out.shape[:2]
+        h, w = work_or_enc.shape[:2]
         longest = max(h, w)
         if longest > settings.max_long_edge:
             scale = settings.max_long_edge / float(longest)
             new_w = max(1, int(round(w * scale)))
             new_h = max(1, int(round(h * scale)))
-            out = cv2.resize(out, (new_w, new_h), interpolation=cv2.INTER_AREA)
+            work_or_enc = cv2.resize(work_or_enc, (new_w, new_h), interpolation=cv2.INTER_AREA)
+
+    # Convert to canonical Linear Rec.2020 if caller passed sRGB-encoded float32, then apply Output ICC Transform!
+    src_icc = metadata.icc_profile if metadata is not None else None
+    target_cs = (settings.color_space or "srgb").strip().lower()
+
+    if is_linear_rec2020:
+        lin_work = work_or_enc
+    elif target_cs == "srgb":
+        lin_work = None
+    else:
+        lin_work = apply_3x3(srgb_eotf(work_or_enc), M_LIN_SRGB_TO_REC2020)
+
+    if lin_work is not None:
+        out, out_icc_bytes = working_linear_to_output_space(
+            lin_work,
+            output_profile=target_cs,
+            custom_icc_path=settings.custom_icc_path,
+            source_icc_bytes=src_icc if settings.preserve_metadata else None,
+        )
+    else:
+        out = np.clip(work_or_enc, 0.0, 1.0)
+        if target_cs == "srgb" and settings.preserve_metadata and src_icc and metadata and not metadata.is_raw:
+            # Backward-compatible preservation when caller passed already-decoded sRGB with original ICC
+            out_icc_bytes = src_icc if metadata.color_profile_id in ("srgb", "untagged") else get_builtin_icc_bytes("srgb")
+        else:
+            out_icc_bytes = get_builtin_icc_bytes("srgb")
 
     os.makedirs(settings.output_dir, exist_ok=True)
     if dest_path is not None:
@@ -380,75 +433,90 @@ def save_exported_image(
                 counter += 1
 
     fmt = _normalize_format(settings.format)
+    eff_bits = 8 if fmt == "jpg" else (16 if int(getattr(settings, "bit_depth", 16 if fmt == "tiff" else 8)) >= 16 else 8)
+    if fmt == "tiff" and getattr(settings, "bit_depth", 8) not in (8, 16):
+        eff_bits = 16
+    # Default TIFF to 16-bit unless caller explicitly asked for 8-bit via format="tiff8" or bit_depth=8 when format!="tiff"
+    if settings.format.strip().lower() in ("tif", "tiff", "tiff16") and settings.bit_depth == 8:
+        # Keep backward-compatible default: format="tiff" produces 16-bit TIFF unless format="tiff8"
+        eff_bits = 16
+    elif settings.format.strip().lower() == "tiff8":
+        eff_bits = 8
+
     has_wm = bool(
         settings.watermark
         and settings.watermark.mode != "none"
         and (prepared_watermark is None or prepared_watermark.is_active)
     )
-    has_meta = bool(
-        settings.preserve_metadata
-        and metadata is not None
-        and (metadata.exif_bytes is not None or metadata.icc_profile is not None)
+    exif_bytes = (
+        _sanitize_exif_orientation_to_1(metadata.exif_bytes)
+        if (settings.preserve_metadata and metadata is not None and metadata.exif_bytes)
+        else None
     )
 
-    # 16-bit TIFF path for maximum RAW fidelity
-    if fmt == "tiff":
+    # Composite watermark onto float32 [0..1] localized ROI patch so 16-bit exports keep 16-bit precision everywhere else!
+    if has_wm:
+        u8_tmp = np.clip(out * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+        pil_wm = apply_watermark(Image.fromarray(u8_tmp, mode="RGB"), settings.watermark, prepared=prepared_watermark)
+        wm_arr = np.asarray(pil_wm, dtype=np.float32) * np.float32(1.0 / 255.0)
+        diff_mask = np.any(np.asarray(pil_wm, dtype=np.uint8) != u8_tmp, axis=-1, keepdims=True)
+        out = np.where(diff_mask, wm_arr, out)
+
+    # 1. 16-bit TIFF with embedded ICC Profile (Tag 34675)
+    if fmt == "tiff" and eff_bits == 16:
+        rgb16 = np.clip(out * 65535.0 + 0.5, 0.0, 65535.0).astype(np.uint16)
+        tif_bytes = encode_tiff_16bit_with_icc(rgb16, icc_bytes=out_icc_bytes)
+        _atomic_write_bytes(dest, tif_bytes)
+        return str(dest)
+
+    # 2. 8-bit TIFF with embedded ICC & EXIF
+    if fmt == "tiff" and eff_bits == 8:
+        u8 = np.clip(out * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+        pil_tif = Image.fromarray(u8, mode="RGB")
+        tif_kwargs: Dict = {"format": "TIFF", "compression": "tiff_adobe_deflate", "icc_profile": out_icc_bytes}
+        if exif_bytes:
+            tif_kwargs["exif"] = exif_bytes
+        try:
+            _atomic_save_pil(dest, pil_tif, tif_kwargs)
+        except Exception:
+            tif_kwargs.pop("exif", None)
+            _atomic_save_pil(dest, pil_tif, tif_kwargs)
+        return str(dest)
+
+    # 3. 16-bit PNG with embedded iCCP ICC Profile
+    if fmt == "png" and eff_bits == 16:
         rgb16 = np.clip(out * 65535.0 + 0.5, 0.0, 65535.0).astype(np.uint16)
         bgr16 = cv2.cvtColor(rgb16, cv2.COLOR_RGB2BGR)
-        ok, encoded = cv2.imencode(".tif", bgr16)
+        ok, encoded = cv2.imencode(".png", bgr16, [int(cv2.IMWRITE_PNG_COMPRESSION), 4])
         if not ok:
-            raise RuntimeError("Không thể mã hóa ảnh 16-bit TIFF.")
-        _atomic_write_bytes(dest, encoded.tobytes())
+            raise RuntimeError("Không thể mã hóa ảnh 16-bit PNG.")
+        png_bytes = inject_png_iccp_chunk(encoded.tobytes(), out_icc_bytes, profile_name=target_cs.upper())
+        _atomic_write_bytes(dest, png_bytes)
         return str(dest)
 
-    # Convert once from float32 [0..1] to uint8 [0..255]
+    # 4. 8-bit JPEG & 8-bit PNG with embedded Output ICC Profile & EXIF
     u8 = np.clip(out * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
-
-    # Fast OpenCV direct encode path when no watermark & no EXIF/ICC embedding required
-    if not has_wm and not has_meta:
-        bgr = cv2.cvtColor(u8, cv2.COLOR_RGB2BGR)
-        if fmt == "png":
-            ok, encoded = cv2.imencode(".png", bgr, [int(cv2.IMWRITE_PNG_COMPRESSION), 4])
-        else:
-            q = int(np.clip(settings.quality, 1, 100))
-            params = [int(cv2.IMWRITE_JPEG_QUALITY), q]
-            if hasattr(cv2, "IMWRITE_JPEG_SAMPLING_FACTOR") and hasattr(
-                cv2, "IMWRITE_JPEG_SAMPLING_FACTOR_444"
-            ):
-                params.extend(
-                    [int(cv2.IMWRITE_JPEG_SAMPLING_FACTOR), int(cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444)]
-                )
-            ok, encoded = cv2.imencode(".jpg", bgr, params)
-        if not ok:
-            raise RuntimeError(f"Không thể mã hóa ảnh {fmt.upper()}.")
-        _atomic_write_bytes(dest, encoded.tobytes())
-        return str(dest)
-
-    # High-quality Pillow path (watermark compositing and/or EXIF + ICC metadata preservation)
     pil_img = Image.fromarray(u8, mode="RGB")
-    if has_wm:
-        pil_img = apply_watermark(pil_img, settings.watermark, prepared=prepared_watermark)
-
     save_kwargs: Dict = {}
     if fmt == "png":
         save_kwargs["format"] = "PNG"
         save_kwargs["compress_level"] = 4
-        if has_meta and metadata and metadata.icc_profile:
-            save_kwargs["icc_profile"] = metadata.icc_profile
+        if out_icc_bytes:
+            save_kwargs["icc_profile"] = out_icc_bytes
+        if exif_bytes:
+            save_kwargs["exif"] = exif_bytes
     else:
         save_kwargs["format"] = "JPEG"
         save_kwargs["quality"] = int(np.clip(settings.quality, 1, 100))
-        save_kwargs["subsampling"] = 0
-        if has_meta and metadata:
-            if metadata.exif_bytes:
-                save_kwargs["exif"] = metadata.exif_bytes
-            if metadata.icc_profile:
-                save_kwargs["icc_profile"] = metadata.icc_profile
+        save_kwargs["subsampling"] = 0  # 4:4:4 chroma subsampling preserves sharp color edges
+        if out_icc_bytes:
+            save_kwargs["icc_profile"] = out_icc_bytes
+        if exif_bytes:
+            save_kwargs["exif"] = exif_bytes
 
     try:
         _atomic_save_pil(dest, pil_img, save_kwargs)
     except Exception:
-        # Retry without EXIF if camera EXIF block was malformed
         save_kwargs.pop("exif", None)
         _atomic_save_pil(dest, pil_img, save_kwargs)
 

@@ -27,7 +27,76 @@ export const HSL_CHANNELS = [
 
 export type HSLChannel = (typeof HSL_CHANNELS)[number];
 
+export type CameraProfileId =
+  | 'camera_standard'
+  | 'camera_neutral'
+  | 'camera_faithful'
+  | 'camera_vivid'
+  | 'camera_portrait'
+  | 'camera_landscape';
+
+export type WBModeId =
+  | 'as_shot'
+  | 'auto'
+  | 'daylight'
+  | 'cloudy'
+  | 'shade'
+  | 'tungsten'
+  | 'fluorescent'
+  | 'custom';
+
+export type OutputColorSpaceId =
+  | 'srgb'
+  | 'adobe_rgb'
+  | 'display_p3'
+  | 'prophoto_rgb'
+  | 'custom_icc'
+  | 'preserve';
+
+export type SoftProofProfileId = 'srgb' | 'adobe_rgb' | 'display_p3';
+
+export type AssumedInputProfileId = 'srgb' | 'adobe_rgb' | 'display_p3';
+
+export interface PointColorSwatch {
+  id: string;
+  name: string;
+  enabled: boolean;
+  src_hue: number; // 0..360 (OKLab perceptual hue degrees)
+  src_sat: number; // 0..100 (OKLab normalized chroma)
+  src_lum: number; // 0..100 (OKLab lightness * 100)
+  hue_shift: number; // -100..+100
+  sat_shift: number; // -100..+100
+  lum_shift: number; // -100..+100
+  hue_range: number; // 5..100
+  sat_range: number; // 5..100
+  lum_range: number; // 5..100
+}
+
+export interface ImageColorProfileInfo {
+  width: number;
+  height: number;
+  is_raw: boolean;
+  orientation: number;
+  megapixels: number;
+  is_color_tagged?: boolean;
+  color_profile_id?: string;
+  color_profile_description?: string;
+  assumed_input_profile?: string;
+  working_color_space?: string;
+  source_bit_depth?: number;
+  camera_make?: string;
+  camera_model?: string;
+  lens_model?: string;
+  iso?: number | null;
+  f_number?: number | null;
+  focal_length_mm?: number | null;
+  exposure_time_str?: string;
+}
+
 export interface XMPParams {
+  camera_profile?: CameraProfileId;
+  wb_mode?: WBModeId;
+  wb_kelvin?: number;
   auto_tone: boolean;
   temp: number;
   tint: number;
@@ -56,6 +125,7 @@ export interface XMPParams {
   hsl_hue: Record<string, number>;
   hsl_sat: Record<string, number>;
   hsl_lum: Record<string, number>;
+  point_colors?: PointColorSwatch[];
   split_shadow_hue: number;
   split_shadow_sat: number;
   split_highlight_hue: number;
@@ -66,6 +136,7 @@ export interface XMPParams {
   cg_shadow_lum: number;
   cg_midtone_lum: number;
   cg_highlight_lum: number;
+  cg_blending?: number;
   cg_global_hue: number;
   cg_global_sat: number;
   cg_global_lum: number;
@@ -656,6 +727,9 @@ export function createDefaultXMP(): XMPParams {
     Magenta: 0,
   });
   return {
+    camera_profile: 'camera_standard',
+    wb_mode: 'as_shot',
+    wb_kelvin: 5500,
     auto_tone: false,
     temp: 0,
     tint: 0,
@@ -684,6 +758,7 @@ export function createDefaultXMP(): XMPParams {
     hsl_hue: zeroHsl(),
     hsl_sat: zeroHsl(),
     hsl_lum: zeroHsl(),
+    point_colors: [],
     split_shadow_hue: 0,
     split_shadow_sat: 0,
     split_highlight_hue: 0,
@@ -694,6 +769,7 @@ export function createDefaultXMP(): XMPParams {
     cg_shadow_lum: 0,
     cg_midtone_lum: 0,
     cg_highlight_lum: 0,
+    cg_blending: 50,
     cg_global_hue: 0,
     cg_global_sat: 0,
     cg_global_lum: 0,
@@ -726,6 +802,7 @@ export function cloneXMP(p?: XMPParams): XMPParams {
     hsl_hue: { ...createDefaultXMP().hsl_hue, ...(p.hsl_hue || {}) },
     hsl_sat: { ...createDefaultXMP().hsl_sat, ...(p.hsl_sat || {}) },
     hsl_lum: { ...createDefaultXMP().hsl_lum, ...(p.hsl_lum || {}) },
+    point_colors: (p.point_colors || []).map((pc) => ({ ...pc })),
   };
 }
 

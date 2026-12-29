@@ -12,12 +12,14 @@ import {
 } from 'lucide-react';
 import {
   api,
+  encodeFloat32ToBase64,
+  Lut3DPayload,
   openFolderInExplorer,
   pickFolderDialog,
   pickImageFileDialog,
 } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
-import { createDefaultEdit, WatermarkSettings } from '../types';
+import { createDefaultEdit, OutputColorSpaceId, WatermarkSettings } from '../types';
 import { AppPreferences, loadPreferences, readSynchronousPreferences, savePreferences } from '../store/preferences';
 
 const POSITIONS = [
@@ -39,6 +41,10 @@ export const ExportModal: React.FC = () => {
   const photos = useAppStore((s) => s.photos);
   const selectedPhotoIds = useAppStore((s) => s.selectedPhotoIds);
   const editsByPhoto = useAppStore((s) => s.editsByPhoto);
+  const customLUTs = useAppStore((s) => s.customLUTs);
+  const activeLutId = useAppStore((s) => s.activeLutId);
+  const lutStrength = useAppStore((s) => s.lutStrength);
+  const assumedInputProfile = useAppStore((s) => s.assumedInputProfile);
   const exportProgress = useAppStore((s) => s.exportProgress);
   const setExportProgress = useAppStore((s) => s.setExportProgress);
   const showToast = useAppStore((s) => s.showToast);
@@ -48,6 +54,9 @@ export const ExportModal: React.FC = () => {
     albumFolder ? `${albumFolder}\\mgPhoto_Export` : ''
   );
   const [format, setFormat] = useState<'jpg' | 'png' | 'tiff'>('jpg');
+  const [bitDepth, setBitDepth] = useState<8 | 16>(8);
+  const [colorSpace, setColorSpace] = useState<OutputColorSpaceId>('srgb');
+  const [customIccPath, setCustomIccPath] = useState('');
   const [quality, setQuality] = useState(92);
   const [qualityMode, setQualityMode] = useState<'maximum' | 'balanced'>('maximum');
   const [preserveMetadata, setPreserveMetadata] = useState(true);
@@ -125,6 +134,8 @@ export const ExportModal: React.FC = () => {
     setActiveExportPreset(presetId);
     if (presetId === 'web') {
       setFormat('jpg');
+      setBitDepth(8);
+      setColorSpace('srgb');
       setQuality(85);
       setMaxLongEdge(2048);
       setQualityMode('balanced');
@@ -132,6 +143,8 @@ export const ExportModal: React.FC = () => {
       persistExportPreference({ exportFormat: 'jpeg', jpegQuality: 85, exportQuality: 'balanced', preserveExif: false });
     } else if (presetId === 'client') {
       setFormat('jpg');
+      setBitDepth(8);
+      setColorSpace('srgb');
       setQuality(92);
       setMaxLongEdge(0);
       setQualityMode('maximum');
@@ -139,6 +152,8 @@ export const ExportModal: React.FC = () => {
       persistExportPreference({ exportFormat: 'jpeg', jpegQuality: 92, exportQuality: 'maximum', preserveExif: true });
     } else {
       setFormat('tiff');
+      setBitDepth(16);
+      setColorSpace('adobe_rgb');
       setQuality(100);
       setMaxLongEdge(0);
       setQualityMode('maximum');
@@ -199,6 +214,16 @@ export const ExportModal: React.FC = () => {
     });
 
     try {
+      const activeLut = customLUTs.find((l) => l.id === activeLutId) || null;
+      const lut3dPayload: Lut3DPayload | null =
+        activeLut && lutStrength > 0.05
+          ? {
+              size: activeLut.size,
+              strength: lutStrength,
+              float_rgb_base64: encodeFloat32ToBase64(activeLut.floatData),
+            }
+          : null;
+
       await api.startBatchExport({
         items: targetPhotos.map((p) => {
           const ed = editsByPhoto[p.id] || createDefaultEdit();
@@ -210,10 +235,11 @@ export const ExportModal: React.FC = () => {
             beauty: ed.beauty,
             enhance: ed.enhance,
             masks: ed.masks || [],
+            lut3d: lut3dPayload,
           };
         }),
         output_dir: dest,
-                format,
+        format,
         quality,
         max_long_edge: maxLongEdge,
         rename_enabled: renameEnabled,
@@ -221,7 +247,11 @@ export const ExportModal: React.FC = () => {
         start_index: startIndex,
         watermark,
         quality_mode: qualityMode,
-                preserve_metadata: preserveMetadata,
+        preserve_metadata: preserveMetadata,
+        color_space: colorSpace,
+        custom_icc_path: colorSpace === 'custom_icc' ? customIccPath.trim() || null : null,
+        bit_depth: format === 'jpg' ? 8 : bitDepth,
+        assumed_input_profile: assumedInputProfile,
       });
     } catch (err: any) {
       setExportProgress(null);
@@ -373,17 +403,19 @@ export const ExportModal: React.FC = () => {
                 id="export-format"
                 name="export-format"
                 value={format}
-                onChange={(e) => {
+                  onChange={(e) => {
                   const v = e.target.value as 'jpg' | 'png' | 'tiff';
                   setFormat(v);
+                  if (v === 'jpg') setBitDepth(8);
+                  else if (v === 'tiff') setBitDepth(16);
                   setActiveExportPreset('custom');
                   persistExportPreference({ exportFormat: v === 'jpg' ? 'jpeg' : v });
                 }}
                 className="w-full px-2 py-1.5 bg-[#0D1117] border border-[#262E3D] rounded-lg text-[#F3F4F6] focus:outline-none focus:border-[#3B82F6]"
               >
-                <option value="jpg">JPG (Giao khách)</option>
-                <option value="png">PNG (Không nén)</option>
-                <option value="tiff">TIFF 16-bit (RAW)</option>
+                <option value="jpg">JPG 8-bit (Giao khách)</option>
+                <option value="png">PNG 8/16-bit (Không nén)</option>
+                <option value="tiff">TIFF 16-bit (In ấn / Lưu trữ)</option>
               </select>
             </div>
 
@@ -430,6 +462,66 @@ export const ExportModal: React.FC = () => {
                 <option value={1600}>1600 px (Nhanh)</option>
               </select>
             </div>
+
+            {/* Output ICC Color Space & Bit Depth */}
+            <div className="col-span-2 space-y-1 pt-2 border-t border-[#262E3D]">
+              <label htmlFor="export-color-space" className="font-semibold text-[#D1D5DB]">
+                Không gian màu xuất (Nhúng ICC chuẩn)
+              </label>
+              <select
+                id="export-color-space"
+                name="export-color-space"
+                value={colorSpace}
+                onChange={(e) => {
+                  setColorSpace(e.target.value as OutputColorSpaceId);
+                  setActiveExportPreset('custom');
+                }}
+                className="w-full px-2 py-1.5 bg-[#0D1117] border border-[#262E3D] rounded-lg text-[#F3F4F6] focus:outline-none focus:border-[#3B82F6]"
+              >
+                <option value="srgb">sRGB IEC61966-2.1 (Chuẩn Web &amp; Màn hình)</option>
+                <option value="adobe_rgb">Adobe RGB (1998) (In ấn Lab chuyên nghiệp)</option>
+                <option value="display_p3">Display P3 (Màn hình dải màu rộng / Apple)</option>
+                <option value="prophoto_rgb">ProPhoto RGB (Lưu trữ dải màu cực rộng 16-bit)</option>
+                <option value="preserve">Giữ nguyên hồ sơ màu gốc của ảnh</option>
+                <option value="custom_icc">Hồ sơ ICC tùy chỉnh (.icc / .icm)</option>
+              </select>
+            </div>
+
+            <div className="space-y-1 pt-2 border-t border-[#262E3D]">
+              <label htmlFor="export-bit-depth" className="font-semibold text-[#D1D5DB]">
+                Độ sâu màu
+              </label>
+              <select
+                id="export-bit-depth"
+                name="export-bit-depth"
+                disabled={format === 'jpg'}
+                value={format === 'jpg' ? 8 : bitDepth}
+                onChange={(e) => {
+                  setBitDepth(Number(e.target.value) === 16 ? 16 : 8);
+                  setActiveExportPreset('custom');
+                }}
+                className="w-full px-2 py-1.5 bg-[#0D1117] border border-[#262E3D] rounded-lg text-[#F3F4F6] focus:outline-none focus:border-[#3B82F6] disabled:opacity-45"
+              >
+                <option value={8}>8-bit / kênh</option>
+                <option value={16}>16-bit / kênh (Cao cấp)</option>
+              </select>
+            </div>
+
+            {colorSpace === 'custom_icc' && (
+              <div className="col-span-3 space-y-1">
+                <label htmlFor="export-custom-icc" className="text-[11px] font-semibold text-[#D1D5DB]">
+                  Đường dẫn tệp hồ sơ màu (.icc / .icm)
+                </label>
+                <input
+                  id="export-custom-icc"
+                  type="text"
+                  value={customIccPath}
+                  onChange={(e) => setCustomIccPath(e.target.value)}
+                  placeholder="VD: C:\Windows\System32\spool\drivers\color\ CoatedFOGRA39.icc"
+                  className="w-full px-2.5 py-1.5 bg-[#0D1117] border border-[#262E3D] rounded-lg text-[#F3F4F6] placeholder-[#6B7280] focus:outline-none focus:border-[#3B82F6]"
+                />
+              </div>
+            )}
           </div>
 
           {/* Progressive Disclosure Toggle: Advanced Export Settings */}

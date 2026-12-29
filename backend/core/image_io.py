@@ -167,10 +167,17 @@ def load_image_with_profile(
     use_cache: bool = True,
     extract_metadata: bool = False,
     cancel_event: Optional[threading.Event] = None,
+    output_color_space: str = "srgb",
+    assumed_input_profile: str = "srgb",
+    raw_wb_mode: str = "as_shot",
+    raw_wb_kelvin: Optional[float] = None,
+    raw_wb_tint: float = 0.0,
+    highlight_mode: str = "blend",
 ) -> RawDecodeResult:
-    """Decode an image using the centralized RAW profile engine with byte-budgeted caching."""
+    """Decode an image using the centralized RAW/ICC profile engine with byte-budgeted caching."""
     prof = RawDecodeProfile(profile) if isinstance(profile, str) else profile
     qmode = RawQualityMode(quality_mode) if isinstance(quality_mode, str) else quality_mode
+    out_cs = (output_color_space or "srgb").strip().lower()
     fid = FileIdentity.from_path(path)
 
     cache: Optional[ByteBudgetLRUCache] = None
@@ -179,7 +186,19 @@ def load_image_with_profile(
     elif use_cache and prof == RawDecodeProfile.AI_ANALYSIS:
         cache = analysis_proxy_cache
 
-    cache_key = (fid, prof.value, target_size, output_bit_depth, qmode.value)
+    cache_key = (
+        fid,
+        prof.value,
+        target_size,
+        output_bit_depth,
+        qmode.value,
+        out_cs,
+        assumed_input_profile,
+        raw_wb_mode,
+        round(raw_wb_kelvin, 0) if raw_wb_kelvin is not None else None,
+        round(raw_wb_tint, 1),
+        highlight_mode,
+    )
     if cache is not None and not extract_metadata:
         cached = cache.get(cache_key, copy_array=True)
         if cached is not None:
@@ -193,7 +212,13 @@ def load_image_with_profile(
                 output_bit_depth=output_bit_depth,
                 decode_ms=0.0,
                 memory_bytes=int(cached.nbytes),
-                metadata=ImageMetadata(width=w, height=h, is_raw=is_raw_file(fid.path)),
+                output_color_space=out_cs,
+                metadata=ImageMetadata(
+                    width=w,
+                    height=h,
+                    is_raw=is_raw_file(fid.path),
+                    working_color_space=out_cs,
+                ),
             )
 
     res = decode_raw(
@@ -204,6 +229,12 @@ def load_image_with_profile(
         quality_mode=qmode,
         extract_metadata=extract_metadata,
         cancel_event=cancel_event,
+        output_color_space=out_cs,
+        assumed_input_profile=assumed_input_profile,
+        raw_wb_mode=raw_wb_mode,
+        raw_wb_kelvin=raw_wb_kelvin,
+        raw_wb_tint=raw_wb_tint,
+        highlight_mode=highlight_mode,
     )
 
     # Only cache bounded proxies (never cache full-resolution export arrays!)
@@ -222,8 +253,14 @@ def load_image_rgb_float(
     profile: Optional[RawDecodeProfile | str] = None,
     quality_mode: RawQualityMode | str = RawQualityMode.BALANCED,
     cancel_event: Optional[threading.Event] = None,
+    output_color_space: str = "srgb",
+    assumed_input_profile: str = "srgb",
+    raw_wb_mode: str = "as_shot",
+    raw_wb_kelvin: Optional[float] = None,
+    raw_wb_tint: float = 0.0,
+    highlight_mode: str = "blend",
 ) -> np.ndarray:
-    """Backward-compatible loader returning RGB float32 in [0.0, 1.0]."""
+    """Backward-compatible loader returning RGB float32 (sRGB [0..1] or Linear Rec.2020)."""
     if profile is None:
         if max_edge <= 0:
             prof = RawDecodeProfile.FULL_EXPORT
@@ -242,6 +279,12 @@ def load_image_rgb_float(
         quality_mode=quality_mode,
         use_cache=use_cache and (max_edge > 0),
         cancel_event=cancel_event,
+        output_color_space=output_color_space,
+        assumed_input_profile=assumed_input_profile,
+        raw_wb_mode=raw_wb_mode,
+        raw_wb_kelvin=raw_wb_kelvin,
+        raw_wb_tint=raw_wb_tint,
+        highlight_mode=highlight_mode,
     )
     return res.image
 

@@ -22,6 +22,7 @@ import {
   previewImageCache,
   ZoomMode,
 } from '../engine/resolutionLoader';
+import { samplePointColorFromSrgb } from '../engine/colorScience';
 import { WebGLColorEngine } from '../engine/webglColorEngine';
 import { useAppStore } from '../store/useAppStore';
 import { readSynchronousPreferences } from '../store/preferences';
@@ -43,6 +44,11 @@ export const ImageViewport: React.FC = () => {
   const activeMaskTool = useAppStore((s) => s.activeMaskTool);
   const selectedMaskId = useAppStore((s) => s.selectedMaskId);
   const showMaskOverlay = useAppStore((s) => s.showMaskOverlay);
+  const pointColorEyedropperActive = useAppStore((s) => s.pointColorEyedropperActive);
+  const softProofEnabled = useAppStore((s) => s.softProofEnabled);
+  const softProofProfile = useAppStore((s) => s.softProofProfile);
+  const softProofGamutWarning = useAppStore((s) => s.softProofGamutWarning);
+  const assumedInputProfile = useAppStore((s) => s.assumedInputProfile);
   const detectedFaces = useAppStore((s) => s.detectedFaces);
   const renderElapsedMs = useAppStore((s) => s.renderElapsedMs);
   const customLUTs = useAppStore((s) => s.customLUTs);
@@ -58,6 +64,9 @@ export const ImageViewport: React.FC = () => {
   const setManualFaceMode = useAppStore((s) => s.setManualFaceMode);
   const setActiveMaskTool = useAppStore((s) => s.setActiveMaskTool);
   const setSelectedMaskId = useAppStore((s) => s.setSelectedMaskId);
+  const setPointColorEyedropperActive = useAppStore((s) => s.setPointColorEyedropperActive);
+  const addPointColorSwatch = useAppStore((s) => s.addPointColorSwatch);
+  const setActiveColorProfileInfo = useAppStore((s) => s.setActiveColorProfileInfo);
   const pushActiveUndoSnapshot = useAppStore((s) => s.pushActiveUndoSnapshot);
   const addLocalMask = useAppStore((s) => s.addLocalMask);
   const updateLocalMaskGeometry = useAppStore((s) => s.updateLocalMaskGeometry);
@@ -218,17 +227,20 @@ export const ImageViewport: React.FC = () => {
     return () => ro.disconnect();
   }, [activePhoto?.id]);
 
-  // Fetch actual source image dimensions without full RAW demosaic
+  // Fetch actual source image dimensions, camera/lens EXIF, & ICC color profile without full RAW demosaic
   useEffect(() => {
     if (!activePhoto) {
       setSrcDims({ width: 0, height: 0 });
+      setActiveColorProfileInfo(null);
       return;
     }
     let alive = true;
     api
-      .imageInfo(activePhoto.path)
+      .imageInfo(activePhoto.path, assumedInputProfile)
       .then((info) => {
-        if (alive && info.width > 0 && info.height > 0) {
+        if (!alive) return;
+        setActiveColorProfileInfo(info);
+        if (info.width > 0 && info.height > 0) {
           setSrcDims({ width: info.width, height: info.height });
         }
       })
@@ -236,7 +248,7 @@ export const ImageViewport: React.FC = () => {
     return () => {
       alive = false;
     };
-  }, [activePhoto?.path]);
+  }, [activePhoto?.path, assumedInputProfile, setActiveColorProfileInfo]);
 
   // Reset zoom/pan on photo switch when autoFitOnPhotoChange is enabled
   useEffect(() => {
@@ -405,7 +417,10 @@ export const ImageViewport: React.FC = () => {
     if (!activePhoto) return;
     const reqEdge = resolutionPlan.targetEdge;
     const qMode: 'balanced' | 'maximum' = resolutionPlan.needsFullRawDetail ? 'maximum' : 'balanced';
-    const cacheKey = `${activePhoto.path}|${activePhoto.mtime}|${reqEdge}|${needsBackendBase ? aiGeomKey : 'direct'}`;
+    const rawWbMode = activePhoto.is_raw ? activeEdit.xmp.wb_mode || 'as_shot' : 'as_shot';
+    const rawWbKelvin = activePhoto.is_raw && rawWbMode === 'custom' ? activeEdit.xmp.wb_kelvin || 5500 : undefined;
+    const colorFetchSig = `${assumedInputProfile}|${rawWbMode}|${rawWbKelvin ?? ''}`;
+    const cacheKey = `${activePhoto.path}|${activePhoto.mtime}|${reqEdge}|${colorFetchSig}|${needsBackendBase ? aiGeomKey : 'direct'}`;
 
     const applyLoadedImage = (img: HTMLImageElement, edge: number) => {
       if (!glEngineRef.current) return;
@@ -435,7 +450,11 @@ export const ImageViewport: React.FC = () => {
 
       try {
         if (!needsBackendBase) {
-          const url = api.originalUrl(activePhoto.path, reqEdge, qMode);
+          const url = api.originalUrl(activePhoto.path, reqEdge, qMode, {
+            assumedInputProfile,
+            rawWbMode,
+            rawWbKelvin,
+          });
           const resp = await fetch(url, { signal: controller.signal });
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const blob = await resp.blob();
@@ -466,7 +485,8 @@ export const ImageViewport: React.FC = () => {
             showFaceBoxes || manualFaceMode || activeEdit.beauty.enabled,
             reqEdge,
             true,
-            controller.signal
+            controller.signal,
+            { assumed_input_profile: assumedInputProfile }
           );
           if (controller.signal.aborted) return;
           setDetectedFaces(res.faces, res.elapsed_ms);
@@ -501,7 +521,16 @@ export const ImageViewport: React.FC = () => {
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activePhoto?.path, activePhoto?.mtime, aiGeomKey, needsBackendBase, resolutionPlan.targetEdge]);
+  }, [
+    activePhoto?.path,
+    activePhoto?.mtime,
+    aiGeomKey,
+    needsBackendBase,
+    resolutionPlan.targetEdge,
+    assumedInputProfile,
+    activeEdit.xmp.wb_mode,
+    activeEdit.xmp.wb_kelvin,
+  ]);
 
   // Stage 2: 120 FPS Instant WebGL2 GPU Color + 3D LUT + Local Masks Render + Web Worker Live Histogram
   useEffect(() => {
@@ -516,7 +545,12 @@ export const ImageViewport: React.FC = () => {
         effectiveXmp,
         effectiveAmount,
         activeLutId ? lutStrength : 0,
-        effectiveMasks
+        effectiveMasks,
+        {
+          enabled: softProofEnabled && !holdOriginal,
+          profile: softProofProfile,
+          gamutWarning: softProofGamutWarning,
+        }
       );
       setGpuMs(ms);
 
@@ -546,6 +580,9 @@ export const ImageViewport: React.FC = () => {
     cropMode,
     textureVersion,
     histogramEnabled,
+    softProofEnabled,
+    softProofProfile,
+    softProofGamutWarning,
   ]);
 
   const handleOpenAlbum = async () => {
@@ -651,6 +688,40 @@ export const ImageViewport: React.FC = () => {
 
   const handleStagePointerDown = (e: React.PointerEvent) => {
     if (draggingSplitRef.current || e.button !== 0) return;
+
+    // 0. Point Color Eyedropper Mode (sample 3x3 pixel neighborhood directly from source image!)
+    if (pointColorEyedropperActive && stageRef.current && glEngineRef.current) {
+      const rect = stageRef.current.getBoundingClientRect();
+      if (
+        e.clientX >= rect.left &&
+        e.clientX <= rect.right &&
+        e.clientY >= rect.top &&
+        e.clientY <= rect.bottom
+      ) {
+        e.preventDefault();
+        const pt = clientToNormalizedStage(e.clientX, e.clientY);
+        const rgb = glEngineRef.current.sampleSourcePixelAtUV(pt.x, pt.y);
+        if (rgb) {
+          const sampled = samplePointColorFromSrgb(rgb[0], rgb[1], rgb[2]);
+          const created = addPointColorSwatch({
+            enabled: true,
+            src_hue: sampled.src_hue,
+            src_sat: sampled.src_sat,
+            src_lum: sampled.src_lum,
+            hue_shift: 0,
+            sat_shift: 0,
+            lum_shift: 0,
+            hue_range: 50,
+            sat_range: 50,
+            lum_range: 50,
+          });
+          if (created) {
+            showToast(`Đã lấy mẫu Điểm màu (${created.name}).`);
+          }
+        }
+        return;
+      }
+    }
 
     // 1. Mask drawing mode (Pointer Capture ensures drag never drops outside canvas)
     if (activeMaskTool && stageRef.current) {
@@ -898,7 +969,7 @@ export const ImageViewport: React.FC = () => {
     <div
       ref={viewportRef}
       className={`mg-photo-viewer flex-1 flex flex-col bg-[#12161D] relative overflow-hidden ${
-        activeMaskTool || manualFaceMode
+        activeMaskTool || manualFaceMode || pointColorEyedropperActive
           ? 'cursor-crosshair'
           : effectiveScale > fitScale * 1.01
           ? isPanning
@@ -911,6 +982,37 @@ export const ImageViewport: React.FC = () => {
       onPointerUp={handleStagePointerUp}
       onPointerCancel={handleStagePointerUp}
     >
+      {/* Point Color Eyedropper Mode Banner */}
+      {pointColorEyedropperActive && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-[#11222B]/95 border border-[#06B6D4]/45 backdrop-blur text-white shadow-lg rounded-xl px-3.5 py-2 flex items-center gap-3 text-xs"
+        >
+          <span>
+            <b>Ống hút Điểm màu:</b> Nhấp chuột trực tiếp vào vùng màu trên ảnh để chọn màu cần tinh chỉnh
+          </span>
+          <button
+            onClick={() => setPointColorEyedropperActive(false)}
+            className="px-2.5 py-1 rounded-lg bg-[#06B6D4] hover:bg-[#0891B2] text-[#04232B] font-bold shrink-0"
+          >
+            Hủy
+          </button>
+        </div>
+      )}
+      {/* Soft Proofing Active Badge */}
+      {softProofEnabled && !holdOriginal && !pointColorEyedropperActive && !activeMaskTool && (
+        <div className="absolute top-3 left-3 z-30 px-2.5 py-1 rounded-lg bg-[#11222B]/90 border border-[#06B6D4]/40 text-[#A5F3FC] text-[10.5px] font-semibold pointer-events-none shadow-md">
+          Xem thử màu in/xuất:{' '}
+          <b>
+            {softProofProfile === 'adobe_rgb'
+              ? 'Adobe RGB (1998)'
+              : softProofProfile === 'display_p3'
+              ? 'Display P3'
+              : 'sRGB'}
+          </b>
+          {softProofGamutWarning ? ' • Cảnh báo vượt dải màu' : ''}
+        </div>
+      )}
       {/* Mask Drawing Mode Banner */}
       {activeMaskTool && (
         <div
@@ -1109,7 +1211,15 @@ export const ImageViewport: React.FC = () => {
                   src={api.originalUrl(
                     activePhoto.path,
                     loadedEdge,
-                    loadedEdge > 2400 ? 'maximum' : 'balanced'
+                    loadedEdge > 2400 ? 'maximum' : 'balanced',
+                    {
+                      assumedInputProfile,
+                      rawWbMode: activePhoto.is_raw ? activeEdit.xmp.wb_mode || 'as_shot' : undefined,
+                      rawWbKelvin:
+                        activePhoto.is_raw && activeEdit.xmp.wb_mode === 'custom'
+                          ? activeEdit.xmp.wb_kelvin || 5500
+                          : undefined,
+                    }
                   )}
                   alt="Ảnh gốc"
                   draggable={false}

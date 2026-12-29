@@ -11,12 +11,15 @@ import {
   AICatalogResponse,
   AISelectionResult,
   AlbumSummary,
+  AssumedInputProfileId,
   ComboPreset,
   FaceBox,
   GPUInfo,
   HardwareBenchmarkResult,
   HardwareProfileMode,
   HardwareSnapshot,
+  ImageColorProfileInfo,
+  OutputColorSpaceId,
   PhotoAnalysisResult,
   PhotoEditState,
   PhotoItem,
@@ -24,6 +27,22 @@ import {
   SystemCapabilitiesResponse,
   WatermarkSettings,
 } from '../types';
+
+export interface Lut3DPayload {
+  size: number;
+  strength: number;
+  float_rgb_base64: string;
+}
+
+export function encodeFloat32ToBase64(floatData: Float32Array): string {
+  const bytes = new Uint8Array(floatData.buffer, floatData.byteOffset, floatData.byteLength);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
 
 export const BACKEND_URL = 'http://127.0.0.1:18765';
 export const WS_URL = 'ws://127.0.0.1:18765/ws/events';
@@ -104,18 +123,31 @@ export const api = {
   thumbUrl: (path: string, size = 220) =>
     `${BACKEND_URL}/api/image/thumb?path=${encodeURIComponent(path)}&size=${size}`,
 
-  imageInfo: (path: string) =>
-    request<{
-      width: number;
-      height: number;
-      is_raw: boolean;
-      orientation: number;
-      megapixels: number;
-    }>(`/api/image/info?path=${encodeURIComponent(path)}`),
+  imageInfo: (path: string, assumedInputProfile: AssumedInputProfileId = 'srgb') =>
+    request<ImageColorProfileInfo>(
+      `/api/image/info?path=${encodeURIComponent(path)}&assumed_input_profile=${encodeURIComponent(
+        assumedInputProfile
+      )}`
+    ),
 
-  originalUrl: (path: string, maxEdge = 1600, qualityMode?: 'balanced' | 'maximum') =>
+  originalUrl: (
+    path: string,
+    maxEdge = 1600,
+    qualityMode?: 'balanced' | 'maximum',
+    opts?: {
+      assumedInputProfile?: AssumedInputProfileId;
+      rawWbMode?: string;
+      rawWbKelvin?: number;
+    }
+  ) =>
     `${BACKEND_URL}/api/image/original?path=${encodeURIComponent(path)}&max_edge=${maxEdge}${
       qualityMode ? `&quality_mode=${encodeURIComponent(qualityMode)}` : ''
+    }${
+      opts?.assumedInputProfile
+        ? `&assumed_input_profile=${encodeURIComponent(opts.assumedInputProfile)}`
+        : ''
+    }${opts?.rawWbMode ? `&raw_wb_mode=${encodeURIComponent(opts.rawWbMode)}` : ''}${
+      opts?.rawWbKelvin ? `&raw_wb_kelvin=${encodeURIComponent(Math.round(opts.rawWbKelvin))}` : ''
     }`,
 
   tileUrl: (
@@ -140,7 +172,11 @@ export const api = {
     detect_faces = false,
     max_edge = 1400,
     skip_color = false,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    opts?: {
+      lut3d?: Lut3DPayload | null;
+      assumed_input_profile?: AssumedInputProfileId;
+    }
   ) =>
     request<{
       image_base64: string;
@@ -159,6 +195,8 @@ export const api = {
         beauty: edit.beauty,
         enhance: edit.enhance,
         masks: edit.masks || [],
+        lut3d: opts?.lut3d ?? null,
+        assumed_input_profile: opts?.assumed_input_profile ?? 'srgb',
         max_edge,
         detect_faces,
         skip_color,
@@ -321,6 +359,7 @@ export const api = {
       beauty: PhotoEditState['beauty'];
       enhance: PhotoEditState['enhance'];
       masks?: PhotoEditState['masks'];
+      lut3d?: Lut3DPayload | null;
     }>;
     output_dir: string;
     format: 'jpg' | 'png' | 'tiff';
@@ -332,6 +371,10 @@ export const api = {
     watermark: WatermarkSettings;
     quality_mode?: 'maximum' | 'balanced';
     preserve_metadata?: boolean;
+    color_space?: OutputColorSpaceId;
+    custom_icc_path?: string | null;
+    bit_depth?: 8 | 16;
+    assumed_input_profile?: AssumedInputProfileId;
   }) =>
     request<{ started: boolean; job_id?: string; total: number }>('/api/export/batch', {
       method: 'POST',

@@ -72,7 +72,10 @@ class XMPPreset:
     group: str
     path: str
 
-    # White Balance
+    # Camera Profile & White Balance
+    camera_profile: str = "camera_standard"
+    wb_mode: str = "as_shot"
+    wb_kelvin: float = 5500.0
     white_balance: str = "As Shot"
     temperature: Optional[float] = None
     tint: Optional[float] = None
@@ -108,10 +111,11 @@ class XMPPreset:
     tone_curve_green: List[Tuple[float, float]] = field(default_factory=list)
     tone_curve_blue: List[Tuple[float, float]] = field(default_factory=list)
 
-    # 8-Channel HSL
+    # 8-Channel HSL & Point Color
     hsl_hue: Dict[str, float] = field(default_factory=dict)
     hsl_sat: Dict[str, float] = field(default_factory=dict)
     hsl_lum: Dict[str, float] = field(default_factory=dict)
+    point_colors: List[Dict[str, Any]] = field(default_factory=list)
 
     # Split Toning & Color Grading
     split_shadow_hue: float = 0.0
@@ -158,6 +162,9 @@ class XMPPreset:
         if self.tint is not None and abs(p_tint) < 1e-3:
             p_tint = float(max(-100.0, min(100.0, self.tint)))
         return {
+            "camera_profile": self.camera_profile,
+            "wb_mode": self.wb_mode,
+            "wb_kelvin": round(self.wb_kelvin, 0),
             "auto_tone": self.auto_tone,
             "temp": round(p_temp, 2),
             "tint": round(p_tint, 2),
@@ -186,6 +193,7 @@ class XMPPreset:
             "hsl_hue": dict(self.hsl_hue),
             "hsl_sat": dict(self.hsl_sat),
             "hsl_lum": dict(self.hsl_lum),
+            "point_colors": list(self.point_colors),
             "split_shadow_hue": round(self.split_shadow_hue, 1),
             "split_shadow_sat": round(self.split_shadow_sat, 1),
             "split_highlight_hue": round(self.split_highlight_hue, 1),
@@ -196,6 +204,7 @@ class XMPPreset:
             "cg_shadow_lum": round(self.cg_shadow_lum, 1),
             "cg_midtone_lum": round(self.cg_midtone_lum, 1),
             "cg_highlight_lum": round(self.cg_highlight_lum, 1),
+            "cg_blending": round(self.cg_blending, 1),
             "cg_global_hue": round(self.cg_global_hue, 1),
             "cg_global_sat": round(self.cg_global_sat, 1),
             "cg_global_lum": round(self.cg_global_lum, 1),
@@ -238,11 +247,36 @@ def preset_from_override(data: Dict[str, Any], preset_id: str = "custom") -> XMP
                 out.append((float(item[0]), float(item[1])))
         return out
 
+    raw_pc = data.get("point_colors")
+    point_colors: List[Dict[str, Any]] = []
+    if isinstance(raw_pc, list):
+        for item in raw_pc[:8]:
+            if isinstance(item, dict):
+                point_colors.append(
+                    {
+                        "id": str(item.get("id", "")),
+                        "name": str(item.get("name", "")),
+                        "enabled": bool(item.get("enabled", True)),
+                        "src_hue": float(item.get("src_hue", 0.0)),
+                        "src_sat": float(item.get("src_sat", 50.0)),
+                        "src_lum": float(item.get("src_lum", 50.0)),
+                        "hue_shift": float(item.get("hue_shift", 0.0)),
+                        "sat_shift": float(item.get("sat_shift", 0.0)),
+                        "lum_shift": float(item.get("lum_shift", 0.0)),
+                        "hue_range": float(item.get("hue_range", 50.0)),
+                        "sat_range": float(item.get("sat_range", 50.0)),
+                        "lum_range": float(item.get("lum_range", 50.0)),
+                    }
+                )
+
     return XMPPreset(
-        id=f"custom_{hash(str(sorted(data.items())))}",
+        id=f"custom_{hash(str(sorted((k, str(v)) for k, v in data.items())))}",
         name="Custom",
         group="Custom",
         path=preset_id,
+        camera_profile=str(data.get("camera_profile", "camera_standard") or "camera_standard"),
+        wb_mode=str(data.get("wb_mode", "as_shot") or "as_shot"),
+        wb_kelvin=float(data.get("wb_kelvin", 5500.0) or 5500.0),
         incremental_temperature=float(data.get("temp", 0.0)),
         incremental_tint=float(data.get("tint", 0.0)),
         auto_tone=bool(data.get("auto_tone", False)),
@@ -271,6 +305,7 @@ def preset_from_override(data: Dict[str, Any], preset_id: str = "custom") -> XMP
         hsl_hue={ch: float(data.get("hsl_hue", {}).get(ch, 0.0)) for ch in HSL_CHANNELS},
         hsl_sat={ch: float(data.get("hsl_sat", {}).get(ch, 0.0)) for ch in HSL_CHANNELS},
         hsl_lum={ch: float(data.get("hsl_lum", {}).get(ch, 0.0)) for ch in HSL_CHANNELS},
+        point_colors=point_colors,
         split_shadow_hue=float(data.get("split_shadow_hue", 0.0)),
         split_shadow_sat=float(data.get("split_shadow_sat", 0.0)),
         split_highlight_hue=float(data.get("split_highlight_hue", 0.0)),
@@ -281,6 +316,7 @@ def preset_from_override(data: Dict[str, Any], preset_id: str = "custom") -> XMP
         cg_shadow_lum=float(data.get("cg_shadow_lum", 0.0)),
         cg_midtone_lum=float(data.get("cg_midtone_lum", 0.0)),
         cg_highlight_lum=float(data.get("cg_highlight_lum", 0.0)),
+        cg_blending=float(data.get("cg_blending", 50.0)),
         cg_global_hue=float(data.get("cg_global_hue", 0.0)),
         cg_global_sat=float(data.get("cg_global_sat", 0.0)),
         cg_global_lum=float(data.get("cg_global_lum", 0.0)),

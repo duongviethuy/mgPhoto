@@ -7,10 +7,13 @@ import {
   ChevronDown,
   ChevronRight,
   Crop,
+  Eye,
   Focus,
   Layers,
   Loader2,
+  Monitor,
   Palette,
+  Pipette,
   PlusSquare,
   RotateCcw,
   ScanFace,
@@ -41,14 +44,23 @@ import {
   DeepAISettings,
 } from '../ai/types';
 import { api } from '../api/client';
-import { gradingHueSatToRgb } from '../engine/colorScience';
+import { gradingHueSatToRgb, pointColorSwatchToHex } from '../engine/colorScience';
 import { parseCubeLUT } from '../engine/lutEngine';
 import { useAppStore } from '../store/useAppStore';
 import { readSynchronousPreferences } from '../store/preferences';
-import { FaceDetectorMode, HSL_CHANNELS, createDefaultEdit } from '../types';
+import {
+  AssumedInputProfileId,
+  CameraProfileId,
+  FaceDetectorMode,
+  HSL_CHANNELS,
+  SoftProofProfileId,
+  WBModeId,
+  createDefaultEdit,
+} from '../types';
 import { ColorGradientSlider } from './ColorGradientSlider';
 import { LiveHistogram } from './LiveHistogram';
 import { MaskPanel } from './MaskPanel';
+import { CurveChannelKey, TONE_CURVE_PRESETS, ToneCurveEditor } from './ToneCurveEditor';
 import {
   BASIC_TONE_GRADIENTS,
   HUE_SPECTRUM_GRADIENT,
@@ -217,7 +229,19 @@ const STAGE_LABELS_VI: Record<string, string> = {
   cancelled: 'Đã hủy',
 };
 
-type DevelopSectionKey = 'light' | 'wb' | 'color' | 'sharpBasic' | 'curve' | 'hsl' | 'grading' | 'lut' | 'detail' | 'calibration';
+type DevelopSectionKey =
+  | 'light'
+  | 'wb'
+  | 'color'
+  | 'sharpBasic'
+  | 'curve'
+  | 'hsl'
+  | 'pointColor'
+  | 'grading'
+  | 'lut'
+  | 'detail'
+  | 'calibration'
+  | 'colorMgmt';
 
 export const AdjustPanel: React.FC = () => {
   const [showHistogramPref, setShowHistogramPref] = useState(() => readSynchronousPreferences().showHistogram);
@@ -241,6 +265,13 @@ export const AdjustPanel: React.FC = () => {
   const cropMode = useAppStore((s) => s.cropMode);
   const manualFaceMode = useAppStore((s) => s.manualFaceMode);
   const aiModels = useAppStore((s) => s.aiModels);
+  const pointColorEyedropperActive = useAppStore((s) => s.pointColorEyedropperActive);
+  const selectedPointColorId = useAppStore((s) => s.selectedPointColorId);
+  const softProofEnabled = useAppStore((s) => s.softProofEnabled);
+  const softProofProfile = useAppStore((s) => s.softProofProfile);
+  const softProofGamutWarning = useAppStore((s) => s.softProofGamutWarning);
+  const assumedInputProfile = useAppStore((s) => s.assumedInputProfile);
+  const activeColorProfileInfo = useAppStore((s) => s.activeColorProfileInfo);
 
   const setAICatalog = useAppStore((s) => s.setAICatalog);
   const updateActiveXMP = useAppStore((s) => s.updateActiveXMP);
@@ -265,6 +296,14 @@ export const AdjustPanel: React.FC = () => {
   const selectAllDetectedFaces = useAppStore((s) => s.selectAllDetectedFaces);
   const resetManualFaces = useAppStore((s) => s.resetManualFaces);
   const setSettingsModalOpen = useAppStore((s) => s.setSettingsModalOpen);
+  const setPointColorEyedropperActive = useAppStore((s) => s.setPointColorEyedropperActive);
+  const setSelectedPointColorId = useAppStore((s) => s.setSelectedPointColorId);
+  const updatePointColorSwatch = useAppStore((s) => s.updatePointColorSwatch);
+  const deletePointColorSwatch = useAppStore((s) => s.deletePointColorSwatch);
+  const setSoftProofEnabled = useAppStore((s) => s.setSoftProofEnabled);
+  const setSoftProofProfile = useAppStore((s) => s.setSoftProofProfile);
+  const setSoftProofGamutWarning = useAppStore((s) => s.setSoftProofGamutWarning);
+  const setAssumedInputProfile = useAppStore((s) => s.setAssumedInputProfile);
   const showToast = useAppStore((s) => s.showToast);
 
   // PROGRESSIVE DISCLOSURE 4-TAB SWITCHER: Cơ bản | Nâng cao | Mặt nạ | Tự động
@@ -278,13 +317,18 @@ export const AdjustPanel: React.FC = () => {
     color: true,
     sharpBasic: false,
     hsl: true,
+    pointColor: false,
     curve: false,
     grading: false,
     detail: false,
     lut: false,
     calibration: false,
+    colorMgmt: false,
   });
   const [hslTab, setHslTab] = useState<'hsl_hue' | 'hsl_sat' | 'hsl_lum' | 'all'>('hsl_hue');
+  const [curveMode, setCurveMode] = useState<'parametric' | 'point'>('point');
+  const [curveChannel, setCurveChannel] = useState<CurveChannelKey>('tone_curve_rgb');
+  const [showPointColorRange, setShowPointColorRange] = useState(false);
   const [editStyle, setEditStyle] = useState<AutoDevelopStyle>('natural');
   const [sceneType, setSceneType] = useState<AutoDevelopSceneType>('auto');
   const [deepSettings, setDeepSettings] = useState<DeepAISettings>(DEFAULT_DEEP_AI_SETTINGS);
@@ -540,16 +584,26 @@ export const AdjustPanel: React.FC = () => {
       xmp.parametric_lights !== 0 ||
       xmp.parametric_darks !== 0 ||
       xmp.parametric_shadows !== 0 ||
-      xmp.tone_curve_rgb.length > 0,
+      xmp.tone_curve_rgb.length > 0 ||
+      xmp.tone_curve_red.length > 0 ||
+      xmp.tone_curve_green.length > 0 ||
+      xmp.tone_curve_blue.length > 0,
     hsl:
       Object.values(xmp.hsl_hue).some((v) => v !== 0) ||
       Object.values(xmp.hsl_sat).some((v) => v !== 0) ||
       Object.values(xmp.hsl_lum).some((v) => v !== 0),
+    pointColor: (xmp.point_colors || []).length > 0,
     grading:
       xmp.split_shadow_sat !== 0 ||
       xmp.split_highlight_sat !== 0 ||
       xmp.cg_midtone_sat !== 0 ||
-      xmp.split_balance !== 0,
+      xmp.cg_global_sat !== 0 ||
+      xmp.cg_shadow_lum !== 0 ||
+      xmp.cg_midtone_lum !== 0 ||
+      xmp.cg_highlight_lum !== 0 ||
+      xmp.cg_global_lum !== 0 ||
+      xmp.split_balance !== 0 ||
+      (xmp.cg_blending ?? 50) !== 50,
     detail:
       xmp.texture !== 0 ||
       xmp.clarity !== 0 ||
@@ -566,6 +620,10 @@ export const AdjustPanel: React.FC = () => {
       xmp.cal_green_sat !== 0 ||
       xmp.cal_blue_hue !== 0 ||
       xmp.cal_blue_sat !== 0,
+    colorMgmt:
+      softProofEnabled ||
+      (xmp.camera_profile && xmp.camera_profile !== 'camera_standard') ||
+      assumedInputProfile !== 'srgb',
   };
 
   const qTool = toolSearch.trim().toLowerCase();
@@ -603,6 +661,7 @@ export const AdjustPanel: React.FC = () => {
   const shadowSwatch = gradingHueSatToRgb(xmp.split_shadow_hue, Math.max(40, xmp.split_shadow_sat)).hex;
   const highlightSwatch = gradingHueSatToRgb(xmp.split_highlight_hue, Math.max(40, xmp.split_highlight_sat)).hex;
   const midtoneSwatch = gradingHueSatToRgb(xmp.cg_midtone_hue, Math.max(40, xmp.cg_midtone_sat)).hex;
+  const globalSwatch = gradingHueSatToRgb(xmp.cg_global_hue, Math.max(40, xmp.cg_global_sat)).hex;
 
   const AccordionHeader: React.FC<{
     id: DevelopSectionKey;
@@ -901,13 +960,92 @@ export const AdjustPanel: React.FC = () => {
                   id="wb"
                   title="Cân bằng trắng"
                   icon={<Palette className="w-3.5 h-3.5 text-sky-400" />}
-                  modified={sectionModified.wb}
+                  modified={sectionModified.wb || (xmp.wb_mode && xmp.wb_mode !== 'as_shot')}
                 />
                 {openSections.wb && (
-                  <div className="p-3 space-y-2 bg-[#161B22]">
+                  <div className="p-3 space-y-2.5 bg-[#161B22]">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <label htmlFor="wb-mode-select" className="text-[10.5px] font-semibold text-[#9CA3AF] block">
+                          Chế độ CB trắng
+                        </label>
+                        <select
+                          id="wb-mode-select"
+                          value={xmp.wb_mode || 'as_shot'}
+                          onChange={(e) => {
+                            const mode = e.target.value as WBModeId;
+                            if (mode === 'as_shot') {
+                              updateActiveXMP({ wb_mode: 'as_shot', temp: 0, tint: 0 });
+                            } else if (!activePhoto?.is_raw) {
+                              // Map presets to deterministic perceptual shifts for rendered JPEG/PNG
+                              const presetShifts: Record<string, [number, number]> = {
+                                auto: [0, 0],
+                                daylight: [6, 0],
+                                cloudy: [18, 3],
+                                shade: [28, 5],
+                                tungsten: [-36, -2],
+                                fluorescent: [-18, 12],
+                                custom: [xmp.temp, xmp.tint],
+                              };
+                              const [pt, pg] = presetShifts[mode] || [0, 0];
+                              updateActiveXMP({ wb_mode: mode, temp: pt, tint: pg });
+                            } else {
+                              updateActiveXMP({ wb_mode: mode });
+                            }
+                          }}
+                          className="w-full px-2 py-1 text-[11px] bg-[#0D1117] border border-[#262E3D] rounded-lg text-[#F3F4F6] focus:outline-none focus:border-[#3B82F6]"
+                        >
+                          <option value="as_shot">Theo máy chụp (Gốc)</option>
+                          {activePhoto?.is_raw && <option value="auto">Tự động (Cảm biến RAW)</option>}
+                          <option value="daylight">Ánh sáng ban ngày (5500K)</option>
+                          <option value="cloudy">Trời nhiều mây (6500K)</option>
+                          <option value="shade">Bóng râm (7500K)</option>
+                          <option value="tungsten">Đèn sợi đốt (2850K)</option>
+                          <option value="fluorescent">Đèn huỳnh quang (3800K)</option>
+                          <option value="custom">Tùy chỉnh</option>
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label htmlFor="cam-profile-select" className="text-[10.5px] font-semibold text-[#9CA3AF] block">
+                          Cấu hình màu máy ảnh
+                        </label>
+                        <select
+                          id="cam-profile-select"
+                          value={xmp.camera_profile || 'camera_standard'}
+                          onChange={(e) =>
+                            updateActiveXMP({ camera_profile: e.target.value as CameraProfileId })
+                          }
+                          className="w-full px-2 py-1 text-[11px] bg-[#0D1117] border border-[#262E3D] rounded-lg text-[#F3F4F6] focus:outline-none focus:border-[#3B82F6]"
+                        >
+                          <option value="camera_standard">Tiêu chuẩn (Standard)</option>
+                          <option value="camera_portrait">Chân dung dịu da (Portrait)</option>
+                          <option value="camera_landscape">Phong cảnh rực rỡ (Landscape)</option>
+                          <option value="camera_neutral">Trung tính (Neutral)</option>
+                          <option value="camera_faithful">Trung thực (Faithful)</option>
+                          <option value="camera_vivid">Sống động (Vivid)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {activePhoto?.is_raw && xmp.wb_mode === 'custom' && (
+                      <SliderRow
+                        label="Nhiệt độ Kelvin (RAW)"
+                        tooltip="Điều chỉnh trực tiếp nhiệt độ màu Kelvin trên dữ liệu cảm biến RAW 16-bit."
+                        value={xmp.wb_kelvin || 5500}
+                        defaultValue={5500}
+                        min={2000}
+                        max={12000}
+                        step={50}
+                        suffix="K"
+                        onChange={(v) => updateActiveXMP({ wb_kelvin: v })}
+                        onReset={() => updateActiveXMP({ wb_kelvin: 5500 })}
+                      />
+                    )}
+
                     <ColorGradientSlider
                       label="Nhiệt độ màu"
-                      tooltip="Thay đổi độ ấm hoặc lạnh của ánh sáng. Kéo sang phải làm ảnh vàng ấm hơn, sang trái làm xanh mát hơn. Dùng khi ảnh bị ám vàng đèn hoặc ám xanh lạnh."
+                      tooltip="Thay đổi độ ấm hoặc lạnh theo phép thích nghi sắc độ Bradford trong không gian ánh sáng tuyến tính. Kéo sang phải làm ảnh vàng ấm hơn, sang trái làm xanh mát hơn mà không làm lệch độ sáng."
                       value={xmp.temp}
                       min={-100}
                       max={100}
@@ -918,7 +1056,7 @@ export const AdjustPanel: React.FC = () => {
                     />
                     <ColorGradientSlider
                       label="Sắc thái"
-                      tooltip="Cân chỉnh giữa sắc xanh lá và hồng. Kéo nhẹ giúp khử ám xanh đèn huỳnh quang hoặc ám hồng trên da. Dùng khi màu da hoặc tường trắng bị lệch tông xanh/hồng."
+                      tooltip="Cân chỉnh giữa sắc xanh lá và hồng trên trục trực giao CIE 1960 UCS. Kéo nhẹ giúp khử ám xanh đèn huỳnh quang hoặc ám hồng trên da."
                       value={xmp.tint}
                       min={-100}
                       max={100}
@@ -1052,11 +1190,13 @@ export const AdjustPanel: React.FC = () => {
               {(
                 [
                   ['hsl', 'Bộ trộn màu'],
+                  ['pointColor', 'Điểm màu'],
                   ['curve', 'Đường cong'],
                   ['grading', 'Phân màu'],
                   ['detail', 'Chi tiết'],
                   ['lut', 'Bộ màu 3D'],
                   ['calibration', 'Màu máy ảnh'],
+                  ['colorMgmt', 'Quản lý màu'],
                 ] as Array<[DevelopSectionKey, string]>
               ).map(([key, label]) => (
                 <button
@@ -1171,30 +1311,323 @@ export const AdjustPanel: React.FC = () => {
             </section>
             )}
 
-            {/* 2. ĐƯỜNG CONG ÁNH SÁNG */}
-            {matchesTool('đường cong ánh sáng tone curve vùng sáng vùng tối') && (
+            {/* 1B. ĐIỂM MÀU (POINT COLOR 3D SELECTIVITY) */}
+            {matchesTool('điểm màu point color ống hút chọn màu sắc độ độ đậm độ sáng phạm vi') && (
+              <section ref={(el) => { sectionRefs.current.pointColor = el; }}>
+                <AccordionHeader
+                  id="pointColor"
+                  title="Điểm màu"
+                  icon={<Pipette className="w-3.5 h-3.5 text-[#06B6D4]" />}
+                  badge={(xmp.point_colors || []).length > 0 ? `${(xmp.point_colors || []).length}` : undefined}
+                  modified={sectionModified.pointColor}
+                />
+                {openSections.pointColor && (
+                  <div className="p-3 space-y-2.5 bg-[#161B22]">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPointColorEyedropperActive(!pointColorEyedropperActive)}
+                        className={`mg-btn flex-1 py-1.5 px-2.5 rounded-lg border text-[11px] font-semibold flex items-center justify-center gap-1.5 ${
+                          pointColorEyedropperActive
+                            ? 'bg-[#06B6D4] text-[#04232B] border-[#06B6D4] font-bold'
+                            : 'bg-[#1E2530] hover:bg-[#262F3D] text-[#E5E7EB] border-[#262E3D]'
+                        }`}
+                        title="Nhấp vào một màu bất kỳ trên ảnh để tinh chỉnh riêng màu đó mà không ảnh hưởng vùng màu khác"
+                      >
+                        <Pipette className="w-3.5 h-3.5" />
+                        {pointColorEyedropperActive ? 'Đang chọn trên ảnh...' : 'Chấm chọn màu trên ảnh'}
+                      </button>
+                    </div>
+
+                    {(xmp.point_colors || []).length === 0 ? (
+                      <p className="text-[10.5px] text-[#9CA3AF] leading-relaxed">
+                        Dùng ống hút chấm trực tiếp lên màu áo, bầu trời, lá cây hoặc màu da để tinh chỉnh chính xác từng sắc độ trong không gian OKLab 3 chiều.
+                      </p>
+                    ) : (
+                      <>
+                        {/* Swatch Chips */}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(xmp.point_colors || []).map((pc) => {
+                            const { sourceHex, targetHex } = pointColorSwatchToHex(pc);
+                            const isSel = (selectedPointColorId || xmp.point_colors?.[0]?.id) === pc.id;
+                            return (
+                              <div
+                                key={pc.id}
+                                onClick={() => setSelectedPointColorId(pc.id)}
+                                className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[10.5px] cursor-pointer ${
+                                  isSel
+                                    ? 'bg-[#1E3A5F]/65 border-[#3B82F6] text-[#F3F4F6] font-semibold'
+                                    : 'bg-[#1E2530] border-[#262E3D] text-[#D1D5DB] hover:bg-[#262F3D]'
+                                } ${!pc.enabled ? 'opacity-50' : ''}`}
+                              >
+                                <span
+                                  className="w-3.5 h-3.5 rounded-full border border-white/25 shrink-0"
+                                  style={{
+                                    background: `linear-gradient(135deg, ${sourceHex} 45%, ${targetHex} 55%)`,
+                                  }}
+                                />
+                                <span>{pc.name}</span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    deletePointColorSwatch(pc.id);
+                                  }}
+                                  title="Xóa mẫu màu này"
+                                  className="text-[#9CA3AF] hover:text-red-400"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {(() => {
+                          const activePc =
+                            (xmp.point_colors || []).find((p) => p.id === selectedPointColorId) ||
+                            xmp.point_colors?.[0];
+                          if (!activePc) return null;
+                          return (
+                            <div className="space-y-2 pt-1.5 border-t border-[#262E3D]">
+                              <div className="flex items-center justify-between text-[10.5px]">
+                                <label className="flex items-center gap-1.5 text-[#D1D5DB] font-semibold cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={activePc.enabled}
+                                    onChange={(e) =>
+                                      updatePointColorSwatch(activePc.id, { enabled: e.target.checked })
+                                    }
+                                    className="rounded accent-[#3B82F6]"
+                                  />
+                                  Bật {activePc.name}
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updatePointColorSwatch(activePc.id, {
+                                      hue_shift: 0,
+                                      sat_shift: 0,
+                                      lum_shift: 0,
+                                    })
+                                  }
+                                  className="text-[#60A5FA] hover:underline"
+                                >
+                                  Đặt lại dịch chuyển
+                                </button>
+                              </div>
+
+                              <ColorGradientSlider
+                                label="Dịch sắc độ"
+                                tooltip="Xoay tông màu của riêng điểm màu đã chọn."
+                                value={activePc.hue_shift}
+                                min={-100}
+                                max={100}
+                                gradient={HUE_SPECTRUM_GRADIENT.gradient}
+                                showCenterTick
+                                onChange={(v) => updatePointColorSwatch(activePc.id, { hue_shift: v })}
+                                onReset={() => updatePointColorSwatch(activePc.id, { hue_shift: 0 })}
+                              />
+                              <SliderRow
+                                label="Độ đậm điểm màu"
+                                tooltip="Tăng hoặc giảm độ rực của riêng màu đã chọn."
+                                value={activePc.sat_shift}
+                                min={-100}
+                                max={100}
+                                onChange={(v) => updatePointColorSwatch(activePc.id, { sat_shift: v })}
+                                onReset={() => updatePointColorSwatch(activePc.id, { sat_shift: 0 })}
+                              />
+                              <SliderRow
+                                label="Độ sáng điểm màu"
+                                tooltip="Làm sáng hoặc làm trầm riêng vùng màu đã chọn."
+                                value={activePc.lum_shift}
+                                min={-100}
+                                max={100}
+                                onChange={(v) => updatePointColorSwatch(activePc.id, { lum_shift: v })}
+                                onReset={() => updatePointColorSwatch(activePc.id, { lum_shift: 0 })}
+                              />
+
+                              <button
+                                type="button"
+                                onClick={() => setShowPointColorRange((v) => !v)}
+                                className="w-full py-1 px-2 rounded-md bg-[#1E2530] hover:bg-[#262F3D] text-[10.5px] font-medium text-[#D1D5DB] flex items-center justify-between"
+                              >
+                                <span>Tinh chỉnh phạm vi chọn màu</span>
+                                {showPointColorRange ? (
+                                  <ChevronDown className="w-3.5 h-3.5 text-[#9CA3AF]" />
+                                ) : (
+                                  <ChevronRight className="w-3.5 h-3.5 text-[#9CA3AF]" />
+                                )}
+                              </button>
+
+                              {showPointColorRange && (
+                                <div className="space-y-2 pl-2 border-l-2 border-[#262E3D]">
+                                  <SliderRow
+                                    label="Phạm vi sắc độ"
+                                    tooltip="Nhỏ để tách màu hẹp chính xác; lớn để chuyển tiếp mượt sang các màu lân cận."
+                                    value={activePc.hue_range}
+                                    defaultValue={50}
+                                    min={10}
+                                    max={100}
+                                    onChange={(v) => updatePointColorSwatch(activePc.id, { hue_range: v })}
+                                    onReset={() => updatePointColorSwatch(activePc.id, { hue_range: 50 })}
+                                  />
+                                  <SliderRow
+                                    label="Phạm vi độ đậm"
+                                    value={activePc.sat_range}
+                                    defaultValue={50}
+                                    min={10}
+                                    max={100}
+                                    onChange={(v) => updatePointColorSwatch(activePc.id, { sat_range: v })}
+                                    onReset={() => updatePointColorSwatch(activePc.id, { sat_range: 50 })}
+                                  />
+                                  <SliderRow
+                                    label="Phạm vi độ sáng"
+                                    value={activePc.lum_range}
+                                    defaultValue={50}
+                                    min={10}
+                                    max={100}
+                                    onChange={(v) => updatePointColorSwatch(activePc.id, { lum_range: v })}
+                                    onReset={() => updatePointColorSwatch(activePc.id, { lum_range: 50 })}
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+                      </>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* 2. ĐƯỜNG CONG ÁNH SÁNG (POINT + RGB CHANNELS + PARAMETRIC) */}
+            {matchesTool('đường cong ánh sáng tone curve vùng sáng vùng tối kênh đỏ xanh tuyến tính tương phản') && (
             <section ref={(el) => { sectionRefs.current.curve = el; }}>
               <AccordionHeader
                 id="curve"
                 title="Đường cong ánh sáng"
                 icon={<TrendingUp className="w-3.5 h-3.5 text-[#3B82F6]" />}
-                badge={xmp.tone_curve_rgb.length > 0 ? `${xmp.tone_curve_rgb.length} điểm` : undefined}
+                badge={
+                  xmp.tone_curve_rgb.length > 0 ||
+                  xmp.tone_curve_red.length > 0 ||
+                  xmp.tone_curve_green.length > 0 ||
+                  xmp.tone_curve_blue.length > 0
+                    ? 'Đang bật'
+                    : undefined
+                }
                 modified={sectionModified.curve}
               />
               {openSections.curve && (
-                <div className="p-3 space-y-2 bg-[#161B22]">
-                  <SliderRow label="Vùng sáng cao" tooltip="Tinh chỉnh độ sáng của vùng rất sáng trên đường cong ánh sáng. Giúp làm dịu hoặc làm nổi phần sáng nhất. Dùng khi cần kiểm soát sáng mượt hơn." value={xmp.parametric_highlights} min={-100} max={100} onChange={(v) => updateActiveXMP({ parametric_highlights: v })} onReset={() => updateActiveXMP({ parametric_highlights: 0 })} />
-                  <SliderRow label="Vùng sáng" tooltip="Tinh chỉnh vùng sáng trung bình như da mặt hoặc tường sáng. Tăng làm ảnh thoáng và trong hơn. Dùng để làm nổi chủ thể." value={xmp.parametric_lights} min={-100} max={100} onChange={(v) => updateActiveXMP({ parametric_lights: v })} onReset={() => updateActiveXMP({ parametric_lights: 0 })} />
-                  <SliderRow label="Vùng tối trung" tooltip="Tinh chỉnh vùng tối trung bình của ảnh. Giảm giúp tăng chiều sâu và độ tương phản. Dùng khi ảnh trông hơi phẳng." value={xmp.parametric_darks} min={-100} max={100} onChange={(v) => updateActiveXMP({ parametric_darks: v })} onReset={() => updateActiveXMP({ parametric_darks: 0 })} />
-                  <SliderRow label="Vùng tối sâu" tooltip="Tinh chỉnh vùng tối sâu nhất trong ảnh. Kéo tăng giúp mở chi tiết vùng tối, kéo giảm giúp nền tối sâu hơn. Dùng cho ảnh tối hoặc ngược sáng." value={xmp.parametric_shadows} min={-100} max={100} onChange={(v) => updateActiveXMP({ parametric_shadows: v })} onReset={() => updateActiveXMP({ parametric_shadows: 0 })} />
-                  {(xmp.tone_curve_rgb.length > 0 || xmp.tone_curve_red.length > 0 || xmp.tone_curve_blue.length > 0) && (
-                    <div className="pt-1 flex items-center justify-between text-[10.5px] text-[#6B7280]">
-                      <span>Đang áp đường cong từ bộ màu (.xmp)</span>
+                <div className="p-3 space-y-2.5 bg-[#161B22]">
+                  {/* Mode Switch: Point Curve vs Parametric Curve */}
+                  <div className="grid grid-cols-2 bg-[#0D1117] p-0.5 rounded-lg border border-[#262E3D] text-[10.5px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setCurveMode('point')}
+                      className={`mg-btn py-1 rounded-md ${
+                        curveMode === 'point'
+                          ? 'bg-[var(--accent)] text-white font-bold shadow-sm'
+                          : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                      }`}
+                    >
+                      Đường cong điểm (RGB)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCurveMode('parametric')}
+                      className={`mg-btn py-1 rounded-md ${
+                        curveMode === 'parametric'
+                          ? 'bg-[var(--accent)] text-white font-bold shadow-sm'
+                          : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                      }`}
+                    >
+                      Theo vùng sáng (Tham số)
+                    </button>
+                  </div>
+
+                  {curveMode === 'point' ? (
+                    <div className="space-y-2.5">
+                      {/* Channel Selector: RGB Composite | Red | Green | Blue */}
+                      <div className="grid grid-cols-4 gap-1">
+                        {(
+                          [
+                            ['tone_curve_rgb', 'Tổng RGB', '#F3F4F6'],
+                            ['tone_curve_red', 'Đỏ', '#EF4444'],
+                            ['tone_curve_green', 'Xanh lá', '#10B981'],
+                            ['tone_curve_blue', 'Xanh dương', '#3B82F6'],
+                          ] as Array<[CurveChannelKey, string, string]>
+                        ).map(([chKey, chLabel, dot]) => {
+                          const active = curveChannel === chKey;
+                          const hasPts = (xmp[chKey] || []).length > 0;
+                          return (
+                            <button
+                              key={chKey}
+                              type="button"
+                              onClick={() => setCurveChannel(chKey)}
+                              className={`py-1 px-1.5 rounded-md border text-[10.5px] font-semibold flex items-center justify-center gap-1 ${
+                                active
+                                  ? 'bg-[#1E2530] border-[#3B82F6] text-[#F3F4F6]'
+                                  : 'bg-[#0D1117] border-[#262E3D] text-[#9CA3AF] hover:text-[#F3F4F6]'
+                              }`}
+                            >
+                              <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: dot }} />
+                              <span className="truncate">{chLabel}</span>
+                              {hasPts && <span className="w-1 h-1 rounded-full bg-[#3B82F6]" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {/* Presets: Linear / Medium Contrast / Strong Contrast */}
+                      <div className="grid grid-cols-3 gap-1">
+                        {TONE_CURVE_PRESETS.map((pr) => (
+                          <button
+                            key={pr.id}
+                            type="button"
+                            onClick={() => updateActiveXMP({ [curveChannel]: pr.points.map(([x, y]) => [x, y]) })}
+                            className="py-1 px-1.5 rounded-md bg-[#1E2530] hover:bg-[#262F3D] border border-[#262E3D] text-[10px] font-medium text-[#D1D5DB] truncate"
+                          >
+                            {pr.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <ToneCurveEditor
+                        points={xmp[curveChannel] || []}
+                        channel={curveChannel}
+                        onChange={(pts) => updateActiveXMP({ [curveChannel]: pts })}
+                      />
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <SliderRow label="Vùng sáng cao" tooltip="Tinh chỉnh độ sáng của vùng rất sáng trên đường cong ánh sáng. Giúp làm dịu hoặc làm nổi phần sáng nhất." value={xmp.parametric_highlights} min={-100} max={100} onChange={(v) => updateActiveXMP({ parametric_highlights: v })} onReset={() => updateActiveXMP({ parametric_highlights: 0 })} />
+                      <SliderRow label="Vùng sáng" tooltip="Tinh chỉnh vùng sáng trung bình như da mặt hoặc tường sáng. Tăng làm ảnh thoáng và trong hơn." value={xmp.parametric_lights} min={-100} max={100} onChange={(v) => updateActiveXMP({ parametric_lights: v })} onReset={() => updateActiveXMP({ parametric_lights: 0 })} />
+                      <SliderRow label="Vùng tối trung" tooltip="Tinh chỉnh vùng tối trung bình của ảnh. Giảm giúp tăng chiều sâu và độ tương phản." value={xmp.parametric_darks} min={-100} max={100} onChange={(v) => updateActiveXMP({ parametric_darks: v })} onReset={() => updateActiveXMP({ parametric_darks: 0 })} />
+                      <SliderRow label="Vùng tối sâu" tooltip="Tinh chỉnh vùng tối sâu nhất trong ảnh. Kéo tăng giúp mở chi tiết vùng tối, kéo giảm giúp nền tối sâu hơn." value={xmp.parametric_shadows} min={-100} max={100} onChange={(v) => updateActiveXMP({ parametric_shadows: v })} onReset={() => updateActiveXMP({ parametric_shadows: 0 })} />
+                    </div>
+                  )}
+
+                  {(xmp.tone_curve_rgb.length > 0 ||
+                    xmp.tone_curve_red.length > 0 ||
+                    xmp.tone_curve_green.length > 0 ||
+                    xmp.tone_curve_blue.length > 0) && (
+                    <div className="pt-1 flex items-center justify-between text-[10.5px] text-[#6B7280] border-t border-[#262E3D]">
+                      <span>Đặt lại toàn bộ 4 kênh đường cong</span>
                       <button
-                        onClick={() => updateActiveXMP({ tone_curve_rgb: [], tone_curve_red: [], tone_curve_green: [], tone_curve_blue: [] })}
+                        type="button"
+                        onClick={() =>
+                          updateActiveXMP({
+                            tone_curve_rgb: [],
+                            tone_curve_red: [],
+                            tone_curve_green: [],
+                            tone_curve_blue: [],
+                          })
+                        }
                         className="text-red-400 hover:underline font-medium"
                       >
-                        Xóa đường cong
+                        Xóa tất cả
                       </button>
                     </div>
                   )}
@@ -1203,8 +1636,8 @@ export const AdjustPanel: React.FC = () => {
             </section>
             )}
 
-            {/* 3. PHÂN MÀU */}
-            {matchesTool('phân màu color grading vùng tối vùng sáng trung tính cân bằng') && (
+            {/* 3. PHÂN MÀU 3 VÙNG + TOÀN CỤC (OKLCH THREE-WAY COLOR GRADING) */}
+            {matchesTool('phân màu color grading vùng tối vùng sáng trung tính toàn cục hòa trộn cân bằng') && (
             <section ref={(el) => { sectionRefs.current.grading = el; }}>
               <AccordionHeader
                 id="grading"
@@ -1213,28 +1646,73 @@ export const AdjustPanel: React.FC = () => {
                 modified={sectionModified.grading}
               />
               {openSections.grading && (
-                <div className="p-3 space-y-2 bg-[#161B22]">
-                  <div className="flex items-center justify-between text-[10.5px] font-bold text-[#9CA3AF] uppercase">
-                    <span>Vùng tối</span>
-                    <span className="w-4 h-4 rounded-full border border-white/15" style={{ backgroundColor: shadowSwatch }} />
+                <div className="p-3 space-y-2.5 bg-[#161B22]">
+                  {/* Shadows */}
+                  <div className="space-y-1.5 pb-2 border-b border-[#262E3D]">
+                    <div className="flex items-center justify-between text-[10.5px] font-bold text-[#9CA3AF] uppercase">
+                      <span>Vùng tối (Shadows)</span>
+                      <span className="w-4 h-4 rounded-full border border-white/15" style={{ backgroundColor: shadowSwatch }} />
+                    </div>
+                    <ColorGradientSlider label="Sắc độ vùng tối" tooltip="Chọn tông màu phủ nhẹ lên vùng tối trong không gian cảm nhận OKLCH." value={xmp.split_shadow_hue} min={0} max={360} suffix="°" gradient={HUE_SPECTRUM_GRADIENT.gradient} showCenterTick={false} onChange={(v) => updateActiveXMP({ split_shadow_hue: v })} onReset={() => updateActiveXMP({ split_shadow_hue: 0 })} />
+                    <SliderRow label="Độ đậm vùng tối" tooltip="Điều chỉnh mức độ rõ của màu vùng tối." value={xmp.split_shadow_sat} min={0} max={100} onChange={(v) => updateActiveXMP({ split_shadow_sat: v })} onReset={() => updateActiveXMP({ split_shadow_sat: 0 })} />
+                    <SliderRow label="Độ sáng vùng tối" tooltip="Tinh chỉnh độ sáng cảm nhận của vùng tối." value={xmp.cg_shadow_lum} min={-100} max={100} onChange={(v) => updateActiveXMP({ cg_shadow_lum: v })} onReset={() => updateActiveXMP({ cg_shadow_lum: 0 })} />
                   </div>
-                  <ColorGradientSlider label="Màu vùng tối" tooltip="Chọn tông màu phủ nhẹ lên vùng tối của ảnh. Tạo không khí điện ảnh hoặc mát mẻ. Dùng kết hợp với Độ đậm vùng tối." value={xmp.split_shadow_hue} min={0} max={360} suffix="°" gradient={HUE_SPECTRUM_GRADIENT.gradient} showCenterTick={false} onChange={(v) => updateActiveXMP({ split_shadow_hue: v })} onReset={() => updateActiveXMP({ split_shadow_hue: 0 })} />
-                  <SliderRow label="Độ đậm vùng tối" tooltip="Điều chỉnh mức độ rõ của màu vùng tối. Kéo nhẹ (10–25) để giữ vẻ tự nhiên." value={xmp.split_shadow_sat} min={0} max={100} onChange={(v) => updateActiveXMP({ split_shadow_sat: v })} onReset={() => updateActiveXMP({ split_shadow_sat: 0 })} />
 
-                  <div className="flex items-center justify-between text-[10.5px] font-bold text-[#9CA3AF] uppercase pt-1">
-                    <span>Vùng sáng</span>
-                    <span className="w-4 h-4 rounded-full border border-white/15" style={{ backgroundColor: highlightSwatch }} />
+                  {/* Midtones */}
+                  <div className="space-y-1.5 pb-2 border-b border-[#262E3D]">
+                    <div className="flex items-center justify-between text-[10.5px] font-bold text-[#9CA3AF] uppercase">
+                      <span>Vùng trung tính (Midtones)</span>
+                      <span className="w-4 h-4 rounded-full border border-white/15" style={{ backgroundColor: midtoneSwatch }} />
+                    </div>
+                    <ColorGradientSlider label="Sắc độ trung tính" tooltip="Chọn tông màu phủ lên vùng sáng vừa (như màu da và chủ thể)." value={xmp.cg_midtone_hue} min={0} max={360} suffix="°" gradient={HUE_SPECTRUM_GRADIENT.gradient} showCenterTick={false} onChange={(v) => updateActiveXMP({ cg_midtone_hue: v })} onReset={() => updateActiveXMP({ cg_midtone_hue: 0 })} />
+                    <SliderRow label="Độ đậm trung tính" tooltip="Điều chỉnh mức độ rõ của màu vùng trung tính." value={xmp.cg_midtone_sat} min={0} max={100} onChange={(v) => updateActiveXMP({ cg_midtone_sat: v })} onReset={() => updateActiveXMP({ cg_midtone_sat: 0 })} />
+                    <SliderRow label="Độ sáng trung tính" tooltip="Tinh chỉnh độ sáng vùng trung tính." value={xmp.cg_midtone_lum} min={-100} max={100} onChange={(v) => updateActiveXMP({ cg_midtone_lum: v })} onReset={() => updateActiveXMP({ cg_midtone_lum: 0 })} />
                   </div>
-                  <ColorGradientSlider label="Màu vùng sáng" tooltip="Chọn tông màu phủ nhẹ lên vùng sáng của ảnh. Tạo cảm giác nắng ấm hoặc trong mát." value={xmp.split_highlight_hue} min={0} max={360} suffix="°" gradient={HUE_SPECTRUM_GRADIENT.gradient} showCenterTick={false} onChange={(v) => updateActiveXMP({ split_highlight_hue: v })} onReset={() => updateActiveXMP({ split_highlight_hue: 0 })} />
-                  <SliderRow label="Độ đậm vùng sáng" tooltip="Điều chỉnh mức độ rõ của màu vùng sáng." value={xmp.split_highlight_sat} min={0} max={100} onChange={(v) => updateActiveXMP({ split_highlight_sat: v })} onReset={() => updateActiveXMP({ split_highlight_sat: 0 })} />
 
-                  <div className="flex items-center justify-between text-[10.5px] font-bold text-[#9CA3AF] uppercase pt-1">
-                    <span>Vùng trung tính</span>
-                    <span className="w-4 h-4 rounded-full border border-white/15" style={{ backgroundColor: midtoneSwatch }} />
+                  {/* Highlights */}
+                  <div className="space-y-1.5 pb-2 border-b border-[#262E3D]">
+                    <div className="flex items-center justify-between text-[10.5px] font-bold text-[#9CA3AF] uppercase">
+                      <span>Vùng sáng (Highlights)</span>
+                      <span className="w-4 h-4 rounded-full border border-white/15" style={{ backgroundColor: highlightSwatch }} />
+                    </div>
+                    <ColorGradientSlider label="Sắc độ vùng sáng" tooltip="Chọn tông màu phủ nhẹ lên vùng sáng." value={xmp.split_highlight_hue} min={0} max={360} suffix="°" gradient={HUE_SPECTRUM_GRADIENT.gradient} showCenterTick={false} onChange={(v) => updateActiveXMP({ split_highlight_hue: v })} onReset={() => updateActiveXMP({ split_highlight_hue: 0 })} />
+                    <SliderRow label="Độ đậm vùng sáng" tooltip="Điều chỉnh mức độ rõ của màu vùng sáng." value={xmp.split_highlight_sat} min={0} max={100} onChange={(v) => updateActiveXMP({ split_highlight_sat: v })} onReset={() => updateActiveXMP({ split_highlight_sat: 0 })} />
+                    <SliderRow label="Độ sáng vùng sáng" tooltip="Tinh chỉnh độ sáng vùng sáng cao." value={xmp.cg_highlight_lum} min={-100} max={100} onChange={(v) => updateActiveXMP({ cg_highlight_lum: v })} onReset={() => updateActiveXMP({ cg_highlight_lum: 0 })} />
                   </div>
-                  <ColorGradientSlider label="Màu trung tính" tooltip="Chọn tông màu phủ lên vùng sáng vừa của ảnh." value={xmp.cg_midtone_hue} min={0} max={360} suffix="°" gradient={HUE_SPECTRUM_GRADIENT.gradient} showCenterTick={false} onChange={(v) => updateActiveXMP({ cg_midtone_hue: v })} onReset={() => updateActiveXMP({ cg_midtone_hue: 0 })} />
-                  <SliderRow label="Độ đậm trung tính" tooltip="Điều chỉnh mức độ rõ của màu vùng trung tính." value={xmp.cg_midtone_sat} min={0} max={100} onChange={(v) => updateActiveXMP({ cg_midtone_sat: v })} onReset={() => updateActiveXMP({ cg_midtone_sat: 0 })} />
-                  <SliderRow label="Cân bằng sáng/tối" tooltip="Điều chỉnh ưu tiên màu vùng tối hay vùng sáng nổi trội hơn." value={xmp.split_balance} min={-100} max={100} onChange={(v) => updateActiveXMP({ split_balance: v })} onReset={() => updateActiveXMP({ split_balance: 0 })} />
+
+                  {/* Global */}
+                  <div className="space-y-1.5 pb-2 border-b border-[#262E3D]">
+                    <div className="flex items-center justify-between text-[10.5px] font-bold text-[#9CA3AF] uppercase">
+                      <span>Toàn ảnh (Global)</span>
+                      <span className="w-4 h-4 rounded-full border border-white/15" style={{ backgroundColor: globalSwatch }} />
+                    </div>
+                    <ColorGradientSlider label="Sắc độ toàn ảnh" tooltip="Phủ nhẹ một tông màu thống nhất lên toàn bộ dải sáng." value={xmp.cg_global_hue} min={0} max={360} suffix="°" gradient={HUE_SPECTRUM_GRADIENT.gradient} showCenterTick={false} onChange={(v) => updateActiveXMP({ cg_global_hue: v })} onReset={() => updateActiveXMP({ cg_global_hue: 0 })} />
+                    <SliderRow label="Độ đậm toàn ảnh" value={xmp.cg_global_sat} min={0} max={100} onChange={(v) => updateActiveXMP({ cg_global_sat: v })} onReset={() => updateActiveXMP({ cg_global_sat: 0 })} />
+                    <SliderRow label="Độ sáng toàn ảnh" value={xmp.cg_global_lum} min={-100} max={100} onChange={(v) => updateActiveXMP({ cg_global_lum: v })} onReset={() => updateActiveXMP({ cg_global_lum: 0 })} />
+                  </div>
+
+                  {/* Blending & Balance */}
+                  <div className="space-y-1.5">
+                    <SliderRow
+                      label="Độ hòa trộn (Blending)"
+                      tooltip="Điều chỉnh độ mượt chuyển tiếp giữa vùng tối, trung tính và vùng sáng."
+                      value={xmp.cg_blending ?? 50}
+                      defaultValue={50}
+                      min={0}
+                      max={100}
+                      onChange={(v) => updateActiveXMP({ cg_blending: v })}
+                      onReset={() => updateActiveXMP({ cg_blending: 50 })}
+                    />
+                    <SliderRow
+                      label="Cân bằng sáng / tối"
+                      tooltip="Điều chỉnh điểm ranh giới ưu tiên màu vùng tối hay màu vùng sáng nổi trội hơn."
+                      value={xmp.split_balance}
+                      min={-100}
+                      max={100}
+                      onChange={(v) => updateActiveXMP({ split_balance: v })}
+                      onReset={() => updateActiveXMP({ split_balance: 0 })}
+                    />
+                  </div>
                 </div>
               )}
             </section>
@@ -1364,6 +1842,116 @@ export const AdjustPanel: React.FC = () => {
                 </div>
               )}
             </section>
+            )}
+
+            {/* 7. QUẢN LÝ MÀU SẮC & XEM THỬ MÀU IN (ICC COLOR MANAGEMENT & SOFT PROOFING) */}
+            {matchesTool('quản lý màu không gian màu icc srgb adobe rgb display p3 xem thử màu in soft proofing vượt dải màu') && (
+              <section ref={(el) => { sectionRefs.current.colorMgmt = el; }}>
+                <AccordionHeader
+                  id="colorMgmt"
+                  title="Quản lý màu & Xem thử"
+                  icon={<Monitor className="w-3.5 h-3.5 text-[#06B6D4]" />}
+                  badge={softProofEnabled ? softProofProfile.toUpperCase() : undefined}
+                  modified={sectionModified.colorMgmt}
+                />
+                {openSections.colorMgmt && (
+                  <div className="p-3 space-y-2.5 bg-[#161B22] text-[11px]">
+                    {/* Current Photo Source Profile & Working Space Info Card */}
+                    <div className="p-2.5 rounded-lg bg-[#0D1117] border border-[#262E3D] space-y-1">
+                      <div className="flex items-center justify-between text-[10.5px]">
+                        <span className="text-[#9CA3AF]">Hồ sơ màu ảnh gốc:</span>
+                        <span className="font-semibold text-[#F3F4F6] text-right truncate max-w-[165px]">
+                          {activeColorProfileInfo?.is_raw
+                            ? 'RAW 16-bit (Cảm biến gốc)'
+                            : activeColorProfileInfo?.is_color_tagged
+                            ? activeColorProfileInfo.color_profile_description
+                            : 'Chưa nhúng ICC'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[10.5px]">
+                        <span className="text-[#9CA3AF]">Không gian xử lý:</span>
+                        <span className="font-semibold text-[#60A5FA]">Linear Rec.2020 (32-bit)</span>
+                      </div>
+                      {activeColorProfileInfo?.camera_model && (
+                        <div className="flex items-center justify-between text-[10px] text-[#9CA3AF] pt-0.5 border-t border-[#1E2530]">
+                          <span>Thiết bị:</span>
+                          <span className="truncate max-w-[175px]">
+                            {[activeColorProfileInfo.camera_make, activeColorProfileInfo.camera_model]
+                              .filter(Boolean)
+                              .join(' ')}
+                            {activeColorProfileInfo.lens_model ? ` • ${activeColorProfileInfo.lens_model}` : ''}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Assumed Input Profile for Untagged Standard Images */}
+                    {!activePhoto?.is_raw && activeColorProfileInfo && !activeColorProfileInfo.is_color_tagged && (
+                      <div className="space-y-1">
+                        <label htmlFor="assumed-icc-select" className="text-[10.5px] font-semibold text-[#D1D5DB] block">
+                          Giả định màu cho ảnh không nhúng ICC
+                        </label>
+                        <select
+                          id="assumed-icc-select"
+                          value={assumedInputProfile}
+                          onChange={(e) => setAssumedInputProfile(e.target.value as AssumedInputProfileId)}
+                          className="w-full px-2 py-1 text-[11px] bg-[#0D1117] border border-[#262E3D] rounded-lg text-[#F3F4F6] focus:outline-none focus:border-[#3B82F6]"
+                        >
+                          <option value="srgb">Mặc định sRGB (Khuyên dùng)</option>
+                          <option value="display_p3">Display P3 (Ảnh chụp điện thoại/Mac)</option>
+                          <option value="adobe_rgb">Adobe RGB (1998) (Máy ảnh đặt AdobeRGB)</option>
+                        </select>
+                      </div>
+                    )}
+
+                    {/* Soft Proofing Controls */}
+                    <div className="pt-1.5 border-t border-[#262E3D] space-y-2">
+                      <label className="flex items-center justify-between cursor-pointer">
+                        <span className="font-semibold text-[#E5E7EB] flex items-center gap-1.5">
+                          <Eye className="w-3.5 h-3.5 text-[#06B6D4]" />
+                          Xem thử màu xuất / in (Soft Proof)
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={softProofEnabled}
+                          onChange={(e) => setSoftProofEnabled(e.target.checked)}
+                          className="rounded accent-[#3B82F6]"
+                        />
+                      </label>
+
+                      {softProofEnabled && (
+                        <div className="space-y-2 pl-2 border-l-2 border-[#06B6D4]/50">
+                          <div className="space-y-1">
+                            <label htmlFor="soft-proof-profile" className="text-[10.5px] text-[#9CA3AF] block">
+                              Mô phỏng không gian màu đích
+                            </label>
+                            <select
+                              id="soft-proof-profile"
+                              value={softProofProfile}
+                              onChange={(e) => setSoftProofProfile(e.target.value as SoftProofProfileId)}
+                              className="w-full px-2 py-1 text-[11px] bg-[#0D1117] border border-[#262E3D] rounded-lg text-[#F3F4F6] focus:outline-none focus:border-[#3B82F6]"
+                            >
+                              <option value="srgb">sRGB IEC61966-2.1 (Web &amp; Giao khách)</option>
+                              <option value="adobe_rgb">Adobe RGB (1998) (In ấn Lab)</option>
+                              <option value="display_p3">Display P3 (Màn hình rộng)</option>
+                            </select>
+                          </div>
+
+                          <label className="flex items-center gap-2 text-[10.5px] text-[#D1D5DB] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={softProofGamutWarning}
+                              onChange={(e) => setSoftProofGamutWarning(e.target.checked)}
+                              className="rounded accent-[#06B6D4]"
+                            />
+                            Báo vùng màu vượt ngưỡng bằng màu xanh ngọc
+                          </label>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </section>
             )}
           </div>
         </div>

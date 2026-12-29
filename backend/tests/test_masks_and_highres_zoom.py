@@ -95,10 +95,10 @@ def _make_mask(
 def test_radial_rectangle_linear_masks_and_feather():
     base = np.full((200, 300, 3), 0.4, dtype=np.float32)
 
-    # Radial mask: center brightened, corner untouched
+    # Radial mask: center brightened by +1.0 EV in linear light (srgb_oetf(2 * srgb_eotf(0.4)) ≈ 0.5523), corner untouched
     radial = _make_mask("radial", cx=0.5, cy=0.5, rx=0.2, ry=0.2, feather=20, exposure=1.0)
     out_r = apply_local_masks(base, [radial])
-    assert out_r[100, 150, 0] > 0.75
+    assert 0.53 < out_r[100, 150, 0] < 0.58
     assert abs(float(out_r[5, 5, 0]) - 0.4) < 1e-4
 
     # Feather comparison: feather=0 has sharper transition than feather=100
@@ -108,35 +108,37 @@ def test_radial_rectangle_linear_masks_and_feather():
     assert cov_sharp[100, 188] > 0.99
     assert 0.2 < cov_soft[100, 188] < 0.8
 
-    # Rectangle mask: inside brightened, outside untouched
+    # Rectangle mask: inside brightened (+1 EV linear), outside untouched
     rect = _make_mask("rectangle", cx=0.5, cy=0.5, rx=0.2, ry=0.2, feather=0, exposure=1.0)
     out_rect = apply_local_masks(base, [rect])
-    assert out_rect[100, 150, 0] > 0.75
+    assert 0.53 < out_rect[100, 150, 0] < 0.58
     assert abs(float(out_rect[5, 5, 0]) - 0.4) < 1e-4
 
     # Linear gradient mask: left side (x=0.05) affected, right side (x=0.95) untouched
     lin = _make_mask("linear", x1=0.1, y1=0.5, x2=0.9, y2=0.5, feather=100, exposure=1.0)
     out_lin = apply_local_masks(base, [lin])
-    assert out_lin[100, 10, 0] > 0.75
+    assert 0.53 < out_lin[100, 10, 0] < 0.58
     assert abs(float(out_lin[100, 290, 0]) - 0.4) < 1e-4
-    assert 0.5 < out_lin[100, 150, 0] < 0.7
+    assert 0.44 < out_lin[100, 150, 0] < 0.52
 
 
 def test_invert_opacity_overlap_and_color_overlay():
     base = np.full((120, 120, 3), 0.4, dtype=np.float32)
 
-    # Invert: corner brightened, center untouched
+    # Invert: corner brightened (+1 EV linear), center untouched
     inv = _make_mask("radial", cx=0.5, cy=0.5, rx=0.2, ry=0.2, feather=0, inverted=True, exposure=1.0)
     out_inv = apply_local_masks(base, [inv])
     assert abs(float(out_inv[60, 60, 0]) - 0.4) < 1e-4
-    assert out_inv[5, 5, 0] > 0.75
+    assert 0.53 < out_inv[5, 5, 0] < 0.58
 
-    # Opacity scaling: 50% produces half the delta of 100%
+    # Opacity scaling in linear light: 50% produces exact midpoint in linear radiance
+    from core.icc_manager import srgb_eotf
     m100 = _make_mask("radial", cx=0.5, cy=0.5, rx=0.3, ry=0.3, feather=0, opacity=100, exposure=1.0)
     m50 = _make_mask("radial", cx=0.5, cy=0.5, rx=0.3, ry=0.3, feather=0, opacity=50, exposure=1.0)
-    d100 = float(apply_local_masks(base, [m100])[60, 60, 0] - 0.4)
-    d50 = float(apply_local_masks(base, [m50])[60, 60, 0] - 0.4)
-    assert abs(d50 - d100 * 0.5) < 1e-3
+    lin_base = float(srgb_eotf(np.array([0.4], dtype=np.float32))[0])
+    lin_100 = float(srgb_eotf(apply_local_masks(base, [m100])[60:61, 60:61, 0])[0, 0])
+    lin_50 = float(srgb_eotf(apply_local_masks(base, [m50])[60:61, 60:61, 0])[0, 0])
+    assert abs((lin_50 - lin_base) - (lin_100 - lin_base) * 0.5) < 1e-3
 
     # Overlapping masks combine sequentially
     m_a = _make_mask("radial", cx=0.5, cy=0.5, rx=0.3, ry=0.3, feather=0, exposure=0.5)
@@ -147,11 +149,11 @@ def test_invert_opacity_overlap_and_color_overlay():
 
     # Real Color Overlay tints image while show_overlay alone NEVER alters pixels
     m_vis_only = _make_mask("radial", show_overlay=True, color_overlay="#FF0000", color_overlay_amount=0)
-    assert np.allclose(apply_local_masks(base, [m_vis_only]), base)
+    assert np.allclose(apply_local_masks(base, [m_vis_only]), base, atol=1e-4)
 
     m_tint = _make_mask("radial", show_overlay=False, color_overlay="#FF0000", color_overlay_amount=100, feather=0)
     out_tint = apply_local_masks(base, [m_tint])
-    assert out_tint[60, 60, 0] > out_tint[60, 60, 2] + 0.35
+    assert out_tint[60, 60, 0] > out_tint[60, 60, 2] + 0.18
 
 
 def test_mask_crop_rotate_and_preview_export_consistency(tmp_path: Path):
@@ -197,11 +199,11 @@ def test_mask_crop_rotate_and_preview_export_consistency(tmp_path: Path):
         use_cache=False,
         skip_color=False,
     )
-    # Center vs corner parity between preview and full-res export
+    # Center vs corner parity between preview and full-res export (+1 EV linear + warm WB)
     ph, pw = prev_img.shape[:2]
     eh, ew = exp_img.shape[:2]
-    assert prev_img[ph // 2, pw // 2, 0] > prev_img[5, 5, 0] + 0.25
-    assert exp_img[eh // 2, ew // 2, 0] > exp_img[5, 5, 0] + 0.25
+    assert prev_img[ph // 2, pw // 2, 0] > prev_img[5, 5, 0] + 0.14
+    assert exp_img[eh // 2, ew // 2, 0] > exp_img[5, 5, 0] + 0.14
     assert abs(float(prev_img[ph // 2, pw // 2, 0] - exp_img[eh // 2, ew // 2, 0])) < 0.03
 
 

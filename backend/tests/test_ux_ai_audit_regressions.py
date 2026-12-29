@@ -35,6 +35,7 @@ def test_zero_purple_ui_regression():
         (src_dir / "types.ts").resolve(),
         (src_dir / "ai" / "types.ts").resolve(),
         (src_dir / "components" / "sliderGradients.ts").resolve(),
+        (src_dir / "engine" / "colorScience.ts").resolve(),
         (src_dir / "engine" / "webglColorEngine.ts").resolve(),
     }
     pattern = re.compile(

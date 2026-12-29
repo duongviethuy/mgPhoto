@@ -42,9 +42,21 @@ from core.cache_manager import (
 )
 from core.color_engine import (
     QuickAdjustments,
+    apply_3d_lut_trilinear,
     apply_preset_and_adjustments,
     apply_quick_adjustments_only,
     apply_xmp_preset_only,
+)
+from core.icc_manager import (
+    M_LIN_REC2020_TO_SRGB,
+    M_LIN_SRGB_TO_REC2020,
+    PROFILE_LABELS_VI,
+    SUPPORTED_ASSUMED_INPUT_PROFILES,
+    SUPPORTED_OUTPUT_PROFILES,
+    apply_3x3,
+    gamut_compress_oklab_linear_rgb,
+    srgb_eotf,
+    srgb_oetf,
 )
 from core.crop_transform import apply_crop_and_rotate
 from core.local_masks import apply_local_masks
@@ -259,6 +271,13 @@ class LocalMaskPayload(BaseModel):
     adjustments: MaskAdjustmentsPayload = Field(default_factory=MaskAdjustmentsPayload)
 
 
+class Lut3DPayload(BaseModel):
+    size: int = 0
+    strength: float = 100.0
+    # Base64-encoded float32 RGB array of length size * size * size * 3
+    float_rgb_base64: str = ""
+
+
 class RenderPreviewRequest(BaseModel):
     image_path: str
     preset_id: Optional[str] = None
@@ -267,6 +286,8 @@ class RenderPreviewRequest(BaseModel):
     beauty: BeautyPayload = Field(default_factory=BeautyPayload)
     enhance: EnhancePayload = Field(default_factory=EnhancePayload)
     masks: List[LocalMaskPayload] = Field(default_factory=list)
+    lut3d: Optional[Lut3DPayload] = None
+    assumed_input_profile: str = "srgb"
     max_edge: int = 1400
     detect_faces: bool = False
     skip_color: bool = False  # True when WebGL2 GPU shader grades color at 120 FPS in frontend!
@@ -302,6 +323,7 @@ class ExportItemPayload(BaseModel):
     beauty: BeautyPayload = Field(default_factory=BeautyPayload)
     enhance: EnhancePayload = Field(default_factory=EnhancePayload)
     masks: List[LocalMaskPayload] = Field(default_factory=list)
+    lut3d: Optional[Lut3DPayload] = None
 
 
 class BatchExportRequest(BaseModel):
@@ -316,6 +338,10 @@ class BatchExportRequest(BaseModel):
     watermark: WatermarkPayload = Field(default_factory=WatermarkPayload)
     quality_mode: str = "maximum"  # "maximum" | "balanced"
     preserve_metadata: bool = True
+    color_space: str = "srgb"  # "srgb" | "adobe_rgb" | "display_p3" | "prophoto_rgb" | "custom_icc" | "preserve"
+    custom_icc_path: Optional[str] = None
+    bit_depth: int = 8  # 8 | 16
+    assumed_input_profile: str = "srgb"
 
 
 class ConfigPayload(BaseModel):
@@ -384,6 +410,30 @@ class AutoDevelopBatchRequest(BaseModel):
 # ---------- Photoshop/Evoto-Style Cached Processing Pipeline ----------
 
 
+def _decode_lut3d_payload(lut_p: Optional[Lut3DPayload]) -> Optional[Tuple[np.ndarray, int, float]]:
+    if lut_p is None or lut_p.size < 2 or lut_p.strength <= 0.05 or not lut_p.float_rgb_base64:
+        return None
+    try:
+        raw = base64.b64decode(lut_p.float_rgb_base64)
+        arr = np.frombuffer(raw, dtype=np.float32)
+        expected = int(lut_p.size) ** 3 * 3
+        if arr.size < expected:
+            return None
+        return (arr[:expected].copy(), int(lut_p.size), float(lut_p.strength))
+    except Exception:
+        return None
+
+
+def _extract_raw_wb_from_xmp(xmp_params: Optional[Dict[str, Any]]) -> Tuple[str, Optional[float], float]:
+    if not xmp_params:
+        return ("as_shot", None, 0.0)
+    wb_mode = str(xmp_params.get("wb_mode", "as_shot") or "as_shot").strip().lower()
+    if wb_mode == "as_shot":
+        return ("as_shot", None, 0.0)
+    wb_kelvin = float(xmp_params.get("wb_kelvin", 5500.0) or 5500.0)
+    return (wb_mode, wb_kelvin, 0.0)
+
+
 def _process_single_image(
     image_path: str,
     preset_id: Optional[str],
@@ -392,23 +442,28 @@ def _process_single_image(
     enhance_p: EnhancePayload,
     xmp_params: Optional[Dict[str, Any]] = None,
     local_masks: Optional[List[LocalMaskPayload]] = None,
+    lut3d: Optional[Lut3DPayload] = None,
     max_edge: int = 1400,
     detect_faces: bool = False,
     use_cache: bool = True,
     skip_color: bool = False,
     predecoded_img: Optional[np.ndarray] = None,
+    predecoded_is_linear_rec2020: bool = False,
+    output_linear_rec2020: bool = False,
+    assumed_input_profile: str = "srgb",
     quality_mode: str = "balanced",
 ):
     """
-    Order of operations (matches Lightroom + Evoto studio pipeline):
-      1. Decode RAW/JPEG + Crop/Rotate
-      2. AI Denoise (100% GPU output cached per photo -> dragging slider takes 2ms!)
-      3. AI Face Restore (100% GPU output cached per photo -> dragging slider takes 2ms!)
-      4. AI Portrait Beauty (Face detection + BiSeNet skin/feature masks cached per photo -> ~20ms!)
-      5. Smart Sharpen
-      6. Lightroom XMP Preset + Per-Photo Tone/Color Adjustments (changing presets NEVER re-runs AI!)
+    Order of operations (Canonical Wide-Gamut Linear Rec.2020 + Perceptual OKLab Pipeline):
+      1. Decode RAW (16-bit sensor WB -> Linear Rec.2020) or ICC-tagged image + Crop/Rotate
+      2. AI Denoise / AI Face Restore / AI Portrait Beauty / Smart Sharpen (when active)
+      3. Canonical Linear Rec.2020 + OKLab XMP Preset + Per-Photo Tone/Color/Curves/PointColor/Grading
+      4. Canonical Linear Rec.2020 + OKLab Non-Destructive Local Masks
+      5. Trilinear 3D .cube LUT (matching WebGL2 sampler3D!)
+      6. Return Linear Rec.2020 (for wide-gamut ICC export) or sRGB (for display preview)
     """
     fid = FileIdentity.from_path(image_path)
+    raw_wb_mode, raw_wb_kelvin, raw_wb_tint = _extract_raw_wb_from_xmp(xmp_params)
     geom_key = (
         fid,
         max_edge,
@@ -417,19 +472,31 @@ def _process_single_image(
         round(adjust_p.crop_y, 4),
         round(adjust_p.crop_w, 4),
         round(adjust_p.crop_h, 4),
+        assumed_input_profile,
+        raw_wb_mode,
+        round(raw_wb_kelvin or 5500.0, 0),
     )
 
     if predecoded_img is not None:
         img = predecoded_img
+        in_linear = predecoded_is_linear_rec2020
     else:
         prof = RawDecodeProfile.FULL_EXPORT if max_edge <= 0 else RawDecodeProfile.PREVIEW
+        want_lin = output_linear_rec2020 and not skip_color
         img = load_image_rgb_float(
             fid.path,
             max_edge=max_edge,
             use_cache=use_cache,
             profile=prof,
             quality_mode=quality_mode,
+            output_color_space="linear_rec2020" if want_lin else "srgb",
+            assumed_input_profile=assumed_input_profile,
+            raw_wb_mode=raw_wb_mode,
+            raw_wb_kelvin=raw_wb_kelvin,
+            raw_wb_tint=raw_wb_tint,
         )
+        in_linear = want_lin
+
     img = apply_crop_and_rotate(
         img,
         rotate_deg=adjust_p.rotate_deg,
@@ -438,7 +505,6 @@ def _process_single_image(
         crop_w=adjust_p.crop_w,
         crop_h=adjust_p.crop_h,
     )
-    base_geom_img = img
 
     beauty_dict = beauty_p.model_dump(
         exclude={
@@ -473,6 +539,24 @@ def _process_single_image(
         or len(excluded_tuples) > 0
         or len(unselected_tuples) > 0
     )
+
+    any_ai_stage = (
+        need_faces
+        or enhance.denoise > 0.5
+        or enhance.face_restore > 0.5
+        or enhance.sharpen > 0.5
+    )
+    # AI neural models (Denoise / CodeFormer / BiSeNet) expect sRGB [0..1] display-encoded input.
+    # Convert Linear Rec.2020 -> sRGB only when an AI stage is active, preserving wide-gamut delta!
+    wide_gamut_residual: Optional[np.ndarray] = None
+    if in_linear and any_ai_stage:
+        srgb_base = srgb_oetf(gamut_compress_oklab_linear_rgb(apply_3x3(img, M_LIN_REC2020_TO_SRGB)))
+        reconstructed_lin = apply_3x3(srgb_eotf(srgb_base), M_LIN_SRGB_TO_REC2020)
+        wide_gamut_residual = (img - reconstructed_lin).astype(np.float32)
+        img = srgb_base
+        in_linear = False
+
+    base_geom_img = img
     faces = None
     masks = None
 
@@ -553,9 +637,22 @@ def _process_single_image(
     if enhance.sharpen > 0.5:
         img = apply_smart_sharpen(img, enhance.sharpen / 100.0)
 
-    # Stage E: Lightroom XMP Preset (full custom xmp_params or preset_id) + Quick Adjustments
+    # Restore wide-gamut Linear Rec.2020 representation + unclipped residual before Color Grading
+    if wide_gamut_residual is not None and not in_linear:
+        img = np.maximum(
+            apply_3x3(srgb_eotf(img), M_LIN_SRGB_TO_REC2020) + wide_gamut_residual,
+            np.float32(0.0),
+        )
+        in_linear = True
+        del wide_gamut_residual
+
+    # Stage E: Canonical Linear Rec.2020 + OKLab XMP Preset & Quick Adjustments
     # Skipped when skip_color=True because frontend WebGL2 GPU shader grades color at 120 FPS!
     if not skip_color:
+        if not in_linear:
+            img = apply_3x3(srgb_eotf(img), M_LIN_SRGB_TO_REC2020)
+            in_linear = True
+
         preset = (
             preset_from_override(xmp_params, preset_id or "custom")
             if xmp_params is not None
@@ -565,10 +662,13 @@ def _process_single_image(
         preset_graded = None
         if preset is not None and adj.preset_amount > 0.01:
             if xmp_params is not None:
-                preset_graded = apply_xmp_preset_only(img, preset)
+                preset_graded = apply_xmp_preset_only(
+                    img, preset, input_is_linear_rec2020=True, output_linear_rec2020=True
+                )
             else:
                 ai_state_sig = (
                     geom_key,
+                    "lin2020",
                     round(enhance.denoise, 1),
                     round(enhance.face_restore, 1),
                     round(enhance.face_restore_fidelity, 1),
@@ -589,21 +689,35 @@ def _process_single_image(
                 )
                 preset_graded = _preset_render_cache.get(ai_state_sig) if use_cache else None
                 if preset_graded is None:
-                    preset_graded = apply_xmp_preset_only(img, preset)
+                    preset_graded = apply_xmp_preset_only(
+                        img, preset, input_is_linear_rec2020=True, output_linear_rec2020=True
+                    )
                     if use_cache:
                         _preset_render_cache.put(ai_state_sig, preset_graded)
 
-        # When xmp_params is supplied, all Basic/Tone/Color sliders are already inside xmp_params!
         if xmp_params is not None:
             blend_only_adj = QuickAdjustments(preset_amount=adj.preset_amount)
-            img = apply_quick_adjustments_only(img, preset_graded, blend_only_adj)
+            img = apply_quick_adjustments_only(img, preset_graded, blend_only_adj, is_linear_rec2020=True)
         else:
-            img = apply_quick_adjustments_only(img, preset_graded, adj)
+            img = apply_quick_adjustments_only(img, preset_graded, adj, is_linear_rec2020=True)
 
-        # Stage F: Non-Destructive Local Masks (Radial, Rectangle, Linear Gradient)
+        # Stage F: Non-Destructive Local Masks (in Linear Rec.2020 + OKLab)
         if local_masks:
             mask_dicts = [m.model_dump() if hasattr(m, "model_dump") else dict(m) for m in local_masks]
-            img = apply_local_masks(img, mask_dicts)
+            img = apply_local_masks(img, mask_dicts, is_linear_rec2020=True)
+
+        # Stage G: Custom 3D .cube LUT (evaluated via trilinear interpolation matching WebGL2)
+        decoded_lut = _decode_lut3d_payload(lut3d)
+        if decoded_lut is not None:
+            lut_arr, lut_sz, lut_str = decoded_lut
+            srgb_pre = srgb_oetf(gamut_compress_oklab_linear_rgb(apply_3x3(img, M_LIN_REC2020_TO_SRGB)))
+            srgb_post = apply_3d_lut_trilinear(srgb_pre, lut_arr, lut_sz, lut_str)
+            img = np.maximum(apply_3x3(srgb_eotf(srgb_post), M_LIN_SRGB_TO_REC2020), np.float32(0.0))
+
+    if in_linear and not output_linear_rec2020:
+        img = srgb_oetf(gamut_compress_oklab_linear_rgb(apply_3x3(img, M_LIN_REC2020_TO_SRGB)))
+    elif not in_linear and output_linear_rec2020:
+        img = apply_3x3(srgb_eotf(img), M_LIN_SRGB_TO_REC2020)
 
     face_boxes = [
         {
@@ -852,11 +966,14 @@ async def api_thumb(path: str = Query(...), size: int = Query(240, ge=64, le=800
 
 
 @app.get("/api/image/info")
-async def api_image_info(path: str = Query(...)):
-    """Return actual source dimensions & orientation without full RAW demosaic."""
+async def api_image_info(
+    path: str = Query(...),
+    assumed_input_profile: str = Query("srgb"),
+):
+    """Return actual source dimensions, orientation, EXIF camera/lens metadata, and ICC color profile diagnostics."""
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="Không tìm thấy ảnh.")
-    meta = await asyncio.to_thread(extract_image_metadata, path)
+    meta = await asyncio.to_thread(extract_image_metadata, path, assumed_input_profile)
     w, h = int(meta.width or 0), int(meta.height or 0)
     return {
         "width": w,
@@ -864,6 +981,34 @@ async def api_image_info(path: str = Query(...)):
         "is_raw": bool(meta.is_raw),
         "orientation": int(meta.orientation or 1),
         "megapixels": round((w * h) / 1_000_000.0, 2) if w > 0 and h > 0 else 0.0,
+        "is_color_tagged": bool(meta.is_color_tagged),
+        "color_profile_id": meta.color_profile_id,
+        "color_profile_description": meta.color_profile_description,
+        "assumed_input_profile": meta.assumed_input_profile,
+        "working_color_space": meta.working_color_space,
+        "source_bit_depth": int(meta.source_bit_depth or 8),
+        "camera_make": meta.camera_make,
+        "camera_model": meta.camera_model,
+        "lens_model": meta.lens_model,
+        "iso": meta.iso,
+        "f_number": meta.f_number,
+        "focal_length_mm": meta.focal_length_mm,
+        "exposure_time_str": meta.exposure_time_str,
+    }
+
+
+@app.get("/api/color/profiles")
+async def api_color_profiles():
+    """Return supported working, assumed-input, soft-proofing, and output ICC color profiles."""
+    return {
+        "working_space": "linear_rec2020",
+        "working_space_label": PROFILE_LABELS_VI["linear_rec2020"],
+        "output_profiles": [
+            {"id": pid, "label": PROFILE_LABELS_VI.get(pid, pid)} for pid in SUPPORTED_OUTPUT_PROFILES
+        ],
+        "assumed_input_profiles": [
+            {"id": pid, "label": PROFILE_LABELS_VI.get(pid, pid)} for pid in SUPPORTED_ASSUMED_INPUT_PROFILES
+        ],
     }
 
 
@@ -872,12 +1017,11 @@ async def api_original(
     path: str = Query(...),
     max_edge: int = Query(1400, ge=0, le=16384),
     quality_mode: Optional[str] = Query(default=None),
+    assumed_input_profile: str = Query(default="srgb"),
+    raw_wb_mode: str = Query(default="as_shot"),
+    raw_wb_kelvin: Optional[float] = Query(default=None),
 ):
-    """Serve resolution-aware preview or full native resolution image.
-
-    For high-resolution zoom (> 2400px or max_edge == 0), uses MAXIMUM quality RAW
-    decoding (full demosaic, half_size=False) so zoomed detail is never soft.
-    """
+    """Serve resolution-aware, ICC-color-managed preview or full native resolution image."""
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="Không tìm thấy ảnh.")
 
@@ -894,6 +1038,9 @@ async def api_original(
             use_cache=(max_edge > 0 and max_edge <= 6144),
             profile=prof,
             quality_mode=eff_qmode,
+            assumed_input_profile=assumed_input_profile,
+            raw_wb_mode=raw_wb_mode,
+            raw_wb_kelvin=raw_wb_kelvin,
         )
         jpg_q = 94 if (max_edge == 0 or max_edge > 2400) else 90
         return encode_rgb_float_to_jpeg(img, quality=jpg_q)
@@ -996,6 +1143,7 @@ async def api_render_preview(req: RenderPreviewRequest):
             preset_id=req.preset_id,
             xmp_params=req.xmp_params,
             local_masks=req.masks,
+            lut3d=req.lut3d,
             adjust_p=req.adjust,
             beauty_p=req.beauty,
             enhance_p=req.enhance,
@@ -1003,6 +1151,7 @@ async def api_render_preview(req: RenderPreviewRequest):
             detect_faces=req.detect_faces,
             use_cache=True,
             skip_color=req.skip_color,
+            assumed_input_profile=req.assumed_input_profile,
             quality_mode="maximum" if (req.max_edge == 0 or req.max_edge > 2400) else "balanced",
         )
         jpg = encode_rgb_float_to_jpeg(img, quality=88)
@@ -1365,6 +1514,7 @@ async def _run_export_pipeline(
                 )
 
                 def _do_decode():
+                    raw_wb_mode, raw_wb_kelvin, raw_wb_tint = _extract_raw_wb_from_xmp(item.xmp_params)
                     res = load_image_with_profile(
                         item.image_path,
                         profile=RawDecodeProfile.FULL_EXPORT,
@@ -1372,8 +1522,13 @@ async def _run_export_pipeline(
                         output_bit_depth=32,
                         quality_mode=qmode,
                         use_cache=False,
-                        extract_metadata=settings.preserve_metadata,
+                        extract_metadata=True,
                         cancel_event=job.cancel_event,
+                        output_color_space="linear_rec2020",
+                        assumed_input_profile=settings.assumed_input_profile,
+                        raw_wb_mode=raw_wb_mode,
+                        raw_wb_kelvin=raw_wb_kelvin,
+                        raw_wb_tint=raw_wb_tint,
                     )
                     return res.image, res.metadata
 
@@ -1425,6 +1580,7 @@ async def _run_export_pipeline(
                         preset_id=item.preset_id,
                         xmp_params=item.xmp_params,
                         local_masks=item.masks,
+                        lut3d=item.lut3d,
                         adjust_p=item.adjust,
                         beauty_p=item.beauty,
                         enhance_p=item.enhance,
@@ -1432,6 +1588,9 @@ async def _run_export_pipeline(
                         detect_faces=False,
                         use_cache=False,
                         predecoded_img=img,
+                        predecoded_is_linear_rec2020=True,
+                        output_linear_rec2020=True,
+                        assumed_input_profile=settings.assumed_input_profile,
                         quality_mode=settings.quality_mode,
                     )
                     return processed
@@ -1483,6 +1642,7 @@ async def _run_export_pipeline(
                     dest_path=dest,
                     prepared_watermark=prepared_wm,
                     metadata=meta,
+                    is_linear_rec2020=True,
                 )
                 total_ms = prev_ms + (time.perf_counter() - t2) * 1000.0
                 job.mark_item_completed(
@@ -1541,6 +1701,10 @@ async def api_batch_export(req: BatchExportRequest):
         watermark=WatermarkConfig(**req.watermark.model_dump()),
         quality_mode=req.quality_mode,
         preserve_metadata=req.preserve_metadata,
+        color_space=req.color_space,
+        custom_icc_path=req.custom_icc_path,
+        bit_depth=req.bit_depth,
+        assumed_input_profile=req.assumed_input_profile,
     )
 
     job = batch_job_manager.create_job(

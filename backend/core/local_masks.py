@@ -1,19 +1,13 @@
 """Non-destructive local masking engine (Radial, Rectangle, Linear Gradient) for mgPhoto.
 
-Mathematically aligned with the WebGL2 GLSL 3.00 shader in `src/engine/webglColorEngine.ts`
-so live GPU preview and full-resolution CPU export produce consistent results.
-
-Blend order & opacity behavior:
-  - Masks are evaluated sequentially in list order (masks[0], masks[1], ...) AFTER global
-    Lightroom XMP & 3D LUT adjustments.
-  - For each enabled & visible mask with opacity > 0:
-      1. Compute analytic soft coverage cov in [0, 1] using smoothstep falloff controlled
-         by `feather` (0..100), in aspect-corrected normalized [0..1] image coordinates.
-      2. If `inverted` is True, replace cov with (1.0 - cov).
-      3. Multiply cov by (opacity / 100.0).
-      4. Apply local tonal, color, color-overlay, and detail adjustments to pixels where
-         cov > 0 and alpha-blend: out = base * (1 - cov) + adjusted * cov.
-  - The UI visualization overlay (`show_overlay`) is NEVER baked into rendered pixels.
+Upgraded in v2.0 to share the EXACT same Canonical Linear Rec.2020 + OKLab color semantics
+as global adjustments and the WebGL2 GLSL 3.00 fragment shader:
+  - Bradford LMS Chromatic Adaptation White Balance in Linear Rec.2020
+  - True linear-light Exposure (`2^EV`) with smooth highlight roll-off + luminance-ratio
+    Contrast, Highlights, Shadows, Whites, and Blacks
+  - Perceptual OKLab Hue rotation, Vibrance (with skin protection), and Saturation
+  - Linear-light Color Overlay tinting (distinct from visualization overlay!)
+  - Resolution-normalized local Texture, Clarity, and Sharpness
 """
 
 from __future__ import annotations
@@ -24,6 +18,23 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
+from .color_engine import (
+    _cv_mat3,
+    _luminance_rec2020,
+    apply_tone_luminance_lut_linear,
+    build_tone_luminance_lut,
+    compute_bradford_wb_matrix,
+    linear_rec2020_to_oklab,
+    oklab_to_linear_rec2020,
+)
+from .icc_manager import (
+    M_LIN_REC2020_TO_SRGB,
+    M_LIN_SRGB_TO_REC2020,
+    gamut_compress_oklab_linear_rgb,
+    srgb_eotf,
+    srgb_oetf,
+)
+
 
 def _smoothstep(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
     span = max(edge1 - edge0, 1e-6)
@@ -31,46 +42,21 @@ def _smoothstep(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
     return t * t * (3.0 - 2.0 * t)
 
 
-def _hex_to_rgb01(hex_color: str) -> Tuple[float, float, float]:
+def _hex_to_linear_rec2020(hex_color: str) -> np.ndarray:
     s = (hex_color or "#3B82F6").strip().lstrip("#")
     if len(s) == 3:
         s = "".join(ch * 2 for ch in s)
     if len(s) != 6:
-        return (0.231, 0.510, 0.965)
-    try:
-        r = int(s[0:2], 16) / 255.0
-        g = int(s[2:4], 16) / 255.0
-        b = int(s[4:6], 16) / 255.0
-        return (r, g, b)
-    except ValueError:
-        return (0.231, 0.510, 0.965)
-
-
-def _rgb_to_hsv_np(rgb: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
-    maxc = np.maximum(np.maximum(r, g), b)
-    minc = np.minimum(np.minimum(r, g), b)
-    d = maxc - minc
-    h = np.zeros_like(maxc)
-    nz = d > 1e-6
-    rm = nz & (maxc == r)
-    gm = nz & (maxc == g) & (~rm)
-    bm = nz & (~rm) & (~gm)
-    h[rm] = ((g[rm] - b[rm]) / d[rm]) % 6.0
-    h[gm] = ((b[gm] - r[gm]) / d[gm]) + 2.0
-    h[bm] = ((r[bm] - g[bm]) / d[bm]) + 4.0
-    h = (h / 6.0) % 1.0
-    s = np.where(maxc > 1e-6, d / np.maximum(maxc, 1e-6), 0.0)
-    return h, s, maxc
-
-
-def _hsv_to_rgb_np(h: np.ndarray, s: np.ndarray, v: np.ndarray) -> np.ndarray:
-    h6 = (h % 1.0) * 6.0
-    r = np.clip(np.abs(h6 - 3.0) - 1.0, 0.0, 1.0)
-    g = np.clip(2.0 - np.abs(h6 - 2.0), 0.0, 1.0)
-    b = np.clip(2.0 - np.abs(h6 - 4.0), 0.0, 1.0)
-    rgb = np.stack([r, g, b], axis=-1)
-    return (v[..., None] * (1.0 + (rgb - 1.0) * s[..., None])).astype(np.float32)
+        srgb = np.array([[[0.231, 0.510, 0.965]]], dtype=np.float32)
+    else:
+        try:
+            srgb = np.array(
+                [[[int(s[0:2], 16) / 255.0, int(s[2:4], 16) / 255.0, int(s[4:6], 16) / 255.0]]],
+                dtype=np.float32,
+            )
+        except ValueError:
+            srgb = np.array([[[0.231, 0.510, 0.965]]], dtype=np.float32)
+    return _cv_mat3(srgb_eotf(srgb), M_LIN_SRGB_TO_REC2020)[0, 0]
 
 
 def compute_mask_coverage(
@@ -160,8 +146,10 @@ def _has_active_adjustments(adj: Dict[str, Any]) -> bool:
 def apply_local_masks(
     rgb_f32: np.ndarray,
     masks: Optional[List[Dict[str, Any]]],
+    *,
+    is_linear_rec2020: bool = False,
 ) -> np.ndarray:
-    """Apply all enabled local masks sequentially to a float32 RGB image in [0..1]."""
+    """Apply all enabled local masks sequentially in canonical Linear Rec.2020 working space."""
     if not masks:
         return rgb_f32
 
@@ -178,11 +166,15 @@ def apply_local_masks(
         return rgb_f32
 
     h, w = rgb_f32.shape[:2]
+    res_scale = max(0.35, max(h, w) / 1400.0)
     u = (np.arange(w, dtype=np.float32) + 0.5) / float(max(w, 1))
     v = (np.arange(h, dtype=np.float32) + 0.5) / float(max(h, 1))
     u_grid, v_grid = np.meshgrid(u, v)
 
-    out = rgb_f32.astype(np.float32, copy=True)
+    if is_linear_rec2020:
+        out = np.asarray(rgb_f32, dtype=np.float32).copy()
+    else:
+        out = _cv_mat3(srgb_eotf(np.asarray(rgb_f32, dtype=np.float32)), M_LIN_SRGB_TO_REC2020)
 
     for mask in active_masks:
         cov = compute_mask_coverage(mask, h, w, u_grid=u_grid, v_grid=v_grid)
@@ -192,90 +184,95 @@ def apply_local_masks(
         adj = mask.get("adjustments") or {}
         c = out.copy()
 
-        # 1. White Balance (Temp & Tint)
-        temp = float(adj.get("temp", 0.0)) / 100.0
-        tint = float(adj.get("tint", 0.0)) / 100.0
-        if abs(temp) > 1e-4 or abs(tint) > 1e-4:
-            gains = np.array(
-                [
-                    1.0 + temp * 0.18 + tint * 0.06,
-                    1.0 - tint * 0.12,
-                    1.0 - temp * 0.18 + tint * 0.06,
-                ],
-                dtype=np.float32,
-            )
-            c = np.clip(c * gains[None, None, :], 0.0, 1.0)
+        # 1. Bradford LMS White Balance (Temp & Tint)
+        temp = float(adj.get("temp", 0.0))
+        tint = float(adj.get("tint", 0.0))
+        if abs(temp) > 0.1 or abs(tint) > 0.1:
+            wb_mat = compute_bradford_wb_matrix(temp, tint)
+            c = np.maximum(_cv_mat3(c, wb_mat), np.float32(0.0))
 
-        # 2. Exposure
+        # 2. Linear-Light Exposure, Contrast, Highlights, Shadows, Whites, Blacks
         exp_ev = float(adj.get("exposure", 0.0))
-        if abs(exp_ev) > 1e-4:
-            c = np.clip(c * np.float32(2.0 ** exp_ev), 0.0, 1.0)
+        ct = float(adj.get("contrast", 0.0))
+        hl = float(adj.get("highlights", 0.0))
+        sh = float(adj.get("shadows", 0.0))
+        wh = float(adj.get("whites", 0.0))
+        bl = float(adj.get("blacks", 0.0))
+        if any(abs(v) > 1e-4 for v in (exp_ev, ct, hl, sh, wh, bl)):
+            tlut = build_tone_luminance_lut(exp_ev, ct, hl, sh, wh, bl, size=512)
+            c = apply_tone_luminance_lut_linear(c, tlut)
 
-        # 3. Contrast
-        contrast = float(adj.get("contrast", 0.0)) / 100.0
-        if abs(contrast) > 1e-4:
-            c = np.clip((c - 0.5) * (1.0 + contrast * 0.65) + 0.5, 0.0, 1.0)
-
-        # 4. Highlights, Shadows, Whites, Blacks
-        hl = float(adj.get("highlights", 0.0)) / 100.0
-        sh = float(adj.get("shadows", 0.0)) / 100.0
-        wh = float(adj.get("whites", 0.0)) / 100.0
-        bl = float(adj.get("blacks", 0.0)) / 100.0
-        if abs(hl) > 1e-4 or abs(sh) > 1e-4 or abs(wh) > 1e-4 or abs(bl) > 1e-4:
-            lum = 0.2126 * c[..., 0] + 0.7152 * c[..., 1] + 0.0722 * c[..., 2]
-            w_hl = _smoothstep(0.45, 0.95, lum)
-            w_sh = 1.0 - _smoothstep(0.05, 0.55, lum)
-            w_wh = _smoothstep(0.70, 1.0, lum)
-            w_bl = 1.0 - _smoothstep(0.0, 0.30, lum)
-            delta = hl * 0.30 * w_hl + sh * 0.35 * w_sh + wh * 0.25 * w_wh + bl * 0.25 * w_bl
-            c = np.clip(c + delta[..., None], 0.0, 1.0)
-
-        # 5. Hue Shift
+        # 3. OKLab Hue Shift, Vibrance, and Saturation
         hue_deg = float(adj.get("hue", 0.0))
-        if abs(hue_deg) > 0.1:
-            hh, ss, vv = _rgb_to_hsv_np(c)
-            hh = (hh + hue_deg / 360.0) % 1.0
-            c = np.clip(_hsv_to_rgb_np(hh, ss, vv), 0.0, 1.0)
+        vib = float(adj.get("vibrance", 0.0))
+        sat = float(adj.get("saturation", 0.0))
+        if abs(hue_deg) > 0.1 or abs(vib) > 0.1 or abs(sat) > 0.1:
+            lab = linear_rec2020_to_oklab(c)
+            a_ch = lab[..., 1]
+            b_ch = lab[..., 2]
+            chroma = np.hypot(a_ch, b_ch)
 
-        # 6. Vibrance & Saturation
-        vib = float(adj.get("vibrance", 0.0)) / 100.0
-        sat = float(adj.get("saturation", 0.0)) / 100.0
-        if abs(vib) > 1e-4 or abs(sat) > 1e-4:
-            lum = (0.2126 * c[..., 0] + 0.7152 * c[..., 1] + 0.0722 * c[..., 2])[..., None]
-            if abs(vib) > 1e-4:
-                mx = np.max(c, axis=-1, keepdims=True)
-                mn = np.min(c, axis=-1, keepdims=True)
-                sat_est = (mx - mn) / np.maximum(mx, 1e-5)
-                w_vib = (1.0 - sat_est) * (1.0 - 0.35 * sat_est)
-                c = np.clip(lum + (c - lum) * (1.0 + vib * 0.65 * w_vib), 0.0, 1.0)
-            if abs(sat) > 1e-4:
-                c = np.clip(lum + (c - lum) * (1.0 + sat), 0.0, 1.0)
+            if abs(hue_deg) > 0.1:
+                rad = np.float32(math.radians(hue_deg))
+                cos_h = np.cos(rad)
+                sin_h = np.sin(rad)
+                a_new = a_ch * cos_h - b_ch * sin_h
+                b_new = a_ch * sin_h + b_ch * cos_h
+                a_ch, b_ch = a_new, b_new
 
-        # 7. Real Color Overlay (color picker tint applied to photo)
+            scale = np.ones_like(chroma, dtype=np.float32)
+            if abs(vib) > 0.1:
+                v_f = float(np.clip(vib, -100.0, 100.0)) / 100.0
+                norm_c = np.clip(chroma / np.float32(0.28), 0.0, 1.0)
+                w_vib = (np.float32(1.0) - norm_c) * (np.float32(1.0) - np.float32(0.35) * norm_c)
+                scale = scale * np.maximum(np.float32(0.0), np.float32(1.0) + np.float32(v_f * 0.75) * w_vib)
+
+            if abs(sat) > 0.1:
+                s_f = float(np.clip(sat, -100.0, 100.0)) / 100.0
+                scale = scale * np.maximum(np.float32(0.0), np.float32(1.0 + s_f))
+
+            lab[..., 1] = a_ch * scale
+            lab[..., 2] = b_ch * scale
+            c = oklab_to_linear_rec2020(lab)
+
+        # 4. Real Color Overlay (blended cleanly in linear working space)
         ov_amt = float(np.clip(float(adj.get("color_overlay_amount", 0.0)) / 100.0, 0.0, 1.0))
         if ov_amt > 1e-4:
-            ov_rgb = np.array(_hex_to_rgb01(str(adj.get("color_overlay", "#3B82F6"))), dtype=np.float32)
-            blend = ov_amt * 0.65
-            c = np.clip(c * (1.0 - blend) + ov_rgb[None, None, :] * blend, 0.0, 1.0)
+            ov_lin = _hex_to_linear_rec2020(str(adj.get("color_overlay", "#3B82F6")))
+            blend = np.float32(ov_amt * 0.65)
+            # Luminance-modulated tint blend keeps surface shading & texture alive under color overlay
+            y_c = np.clip(_luminance_rec2020(c), 0.05, 1.5)[..., None]
+            tinted = ov_lin[None, None, :] * (np.float32(0.35) + np.float32(0.65) * y_c)
+            c = np.maximum(c * (np.float32(1.0) - blend) + tinted * blend, np.float32(0.0))
 
-        # 8. Local Detail: Texture, Clarity, Sharpness
+        # 5. Resolution-Normalized Local Detail (Texture, Clarity, Sharpness)
         tex = float(adj.get("texture", 0.0)) / 100.0
         cla = float(adj.get("clarity", 0.0)) / 100.0
         shp = float(adj.get("sharpness", 0.0)) / 150.0
         if abs(tex) > 1e-4 or abs(cla) > 1e-4 or shp > 1e-4:
-            blur_wide = cv2.GaussianBlur(c, (0, 0), sigmaX=2.2)
-            diff_wide = c - blur_wide
+            y = np.clip(_luminance_rec2020(c), 0.0, 2.0)
+            l_per = srgb_oetf(np.clip(y, 0.0, 1.0))
+            l_delta = np.zeros_like(l_per)
             if abs(cla) > 1e-4:
-                l_now = (0.2126 * c[..., 0] + 0.7152 * c[..., 1] + 0.0722 * c[..., 2])[..., None]
-                mid_mask = 4.0 * l_now * (1.0 - l_now)
-                c = np.clip(c + diff_wide * (cla * 0.65) * mid_mask, 0.0, 1.0)
+                bw = cv2.GaussianBlur(l_per, (0, 0), sigmaX=max(1.2, 2.4 * res_scale))
+                mid_m = np.float32(4.0) * l_per * (np.float32(1.0) - l_per)
+                l_delta += (l_per - bw) * np.float32(cla * 0.60) * mid_m
             if abs(tex) > 1e-4:
-                c = np.clip(c + diff_wide * (tex * 0.45), 0.0, 1.0)
+                bt = cv2.GaussianBlur(l_per, (0, 0), sigmaX=max(0.7, 1.1 * res_scale))
+                l_delta += (l_per - bt) * np.float32(tex * 0.45)
             if shp > 1e-4:
-                blur_fine = cv2.GaussianBlur(c, (0, 0), sigmaX=0.9)
-                c = np.clip(c + (c - blur_fine) * (shp * 0.85), 0.0, 1.0)
+                bs = cv2.GaussianBlur(l_per, (0, 0), sigmaX=max(0.5, 0.9 * res_scale))
+                l_delta += (l_per - bs) * np.float32(shp * 0.80)
+            l_new = np.clip(l_per + l_delta, 0.0, 1.0)
+            y_new = srgb_eotf(l_new)
+            gain = (y_new / np.maximum(y, np.float32(1e-4)))[..., None]
+            c = np.maximum(c * gain, np.float32(0.0))
 
         cov3 = cov[..., None]
-        out = np.clip(out * (1.0 - cov3) + c * cov3, 0.0, 1.0)
+        out = np.maximum(out * (np.float32(1.0) - cov3) + c * cov3, np.float32(0.0))
 
-    return out
+    if is_linear_rec2020:
+        return out.astype(np.float32, copy=False)
+
+    lin_srgb_out = gamut_compress_oklab_linear_rgb(_cv_mat3(out, M_LIN_REC2020_TO_SRGB))
+    return np.ascontiguousarray(srgb_oetf(lin_srgb_out), dtype=np.float32)

@@ -1,19 +1,21 @@
-"""Centralized high-performance RAW & image decoding engine for mgPhoto.
+"""Centralized high-performance RAW & ICC-managed image decoding engine for mgPhoto.
 
 Provides four purpose-built decoding profiles:
-  - thumbnail:    Fast embedded JPEG/bitmap thumbnail extraction with EXIF orientation,
-                  falling back to fast half-size RAW demosaicing when missing/invalid.
+  - thumbnail:    Fast embedded JPEG/bitmap thumbnail extraction with EXIF orientation & ICC
+                  display conversion, falling back to fast half-size RAW demosaicing.
   - preview:      Responsive editing proxy using half_size RAW decoding when suitable,
-                  resized to the requested viewport dimensions, with cancellation support.
+                  exact sRGB TRC (2.4, 12.92), highlight blending, and ICC -> sRGB conversion.
   - ai_analysis:  Deterministic analysis proxy with camera WB and no_auto_bright=True,
                   reusable across face detection, scene classification, and IQA scoring.
-  - full_export:  High-quality 16-bit RAW decoding preserving highlights, color science,
-                  EXIF metadata, and ICC profiles. Supports 'balanced' and 'maximum' modes.
+  - full_export:  High-quality 16-bit wide-gamut RAW / 16-bit RGB TIFF/PNG decoding preserving
+                  highlights, camera WB / custom Kelvin WB, EXIF metadata, lens info, and
+                  direct wide-gamut Linear Rec.2020 working-space output.
 """
 
 from __future__ import annotations
 
 import io
+import math
 import os
 import threading
 import time
@@ -25,6 +27,15 @@ from typing import Any, Dict, Optional, Tuple
 import cv2
 import numpy as np
 from PIL import Image, ImageOps
+
+from core.icc_manager import (
+    PROFILE_LABELS_VI,
+    encoded_rgb_to_srgb_display,
+    encoded_rgb_to_working_linear,
+    inspect_icc_profile,
+    srgb_eotf,
+    working_linear_to_output_space,
+)
 
 try:
     import rawpy
@@ -47,6 +58,15 @@ RAW_EXTENSIONS = frozenset(
 )
 STD_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp"})
 SUPPORTED_EXTENSIONS = RAW_EXTENSIONS | STD_EXTENSIONS
+
+RAW_WB_PRESETS_KELVIN: Dict[str, Tuple[float, float]] = {
+    "daylight": (5500.0, 0.0),
+    "cloudy": (6500.0, 4.0),
+    "shade": (7500.0, 6.0),
+    "tungsten": (2850.0, 0.0),
+    "fluorescent": (3800.0, 12.0),
+    "flash": (5500.0, 2.0),
+}
 
 
 class RawDecodeProfile(str, Enum):
@@ -87,7 +107,7 @@ class FileIdentity:
 
 @dataclass
 class ImageMetadata:
-    """Preserved EXIF, ICC profile, orientation, and sensor dimensions."""
+    """Preserved EXIF, ICC profile, color-management diagnostics, camera WB, and lens metadata."""
 
     width: int = 0
     height: int = 0
@@ -97,13 +117,27 @@ class ImageMetadata:
     is_raw: bool = False
     camera_make: str = ""
     camera_model: str = ""
+    lens_model: str = ""
+    iso: Optional[int] = None
+    focal_length_mm: Optional[float] = None
+    f_number: Optional[float] = None
+    exposure_time_str: str = ""
+    # Color management diagnostics
+    is_color_tagged: bool = False
+    color_profile_id: str = "untagged"
+    color_profile_description: str = "Không nhúng ICC (Giả định sRGB)"
+    assumed_input_profile: str = "srgb"
+    working_color_space: str = "linear_rec2020"
+    source_bit_depth: int = 8
+    camera_wb_multipliers: Optional[Tuple[float, float, float, float]] = None
+    daylight_wb_multipliers: Optional[Tuple[float, float, float, float]] = None
 
 
 @dataclass
 class RawDecodeResult:
     """Structured output of decode_raw()."""
 
-    image: np.ndarray  # RGB array: float32 [0..1], uint16 [0..65535], or uint8 [0..255]
+    image: np.ndarray  # RGB array: float32 ([0..1] or unbounded linear), uint16, or uint8
     width: int
     height: int
     profile: RawDecodeProfile
@@ -113,6 +147,7 @@ class RawDecodeResult:
     used_half_size: bool = False
     decode_ms: float = 0.0
     memory_bytes: int = 0
+    output_color_space: str = "srgb"
     metadata: ImageMetadata = field(default_factory=ImageMetadata)
 
 
@@ -158,7 +193,6 @@ def _resize_to_target(
 
 def _apply_exif_orientation_np(img: np.ndarray, flip: int) -> np.ndarray:
     """Apply LibRaw flip orientation code to a numpy HWC array when needed."""
-    # LibRaw flip values: 0 = none, 3 = 180 deg, 5 = 90 CCW, 6 = 90 CW
     if flip == 3:
         return np.ascontiguousarray(np.rot90(img, 2))
     if flip == 5:
@@ -171,14 +205,17 @@ def _apply_exif_orientation_np(img: np.ndarray, flip: int) -> np.ndarray:
 def _convert_bit_depth(
     img: np.ndarray,
     output_bit_depth: int,
+    allow_unbounded_float: bool = False,
 ) -> np.ndarray:
-    """Convert an RGB numpy array (uint8, uint16, or float32 [0..1]) to requested bit depth."""
+    """Convert an RGB numpy array (uint8, uint16, or float32) to requested bit depth."""
     if output_bit_depth == 32:
         if img.dtype == np.float32:
+            if allow_unbounded_float:
+                return np.ascontiguousarray(np.maximum(img, 0.0), dtype=np.float32)
             return np.ascontiguousarray(np.clip(img, 0.0, 1.0), dtype=np.float32)
         if img.dtype == np.uint16:
-            return np.ascontiguousarray(img.astype(np.float32) * (1.0 / 65535.0), dtype=np.float32)
-        return np.ascontiguousarray(img.astype(np.float32) * (1.0 / 255.0), dtype=np.float32)
+            return np.ascontiguousarray(img.astype(np.float32) * np.float32(1.0 / 65535.0), dtype=np.float32)
+        return np.ascontiguousarray(img.astype(np.float32) * np.float32(1.0 / 255.0), dtype=np.float32)
 
     if output_bit_depth == 16:
         if img.dtype == np.uint16:
@@ -187,14 +224,13 @@ def _convert_bit_depth(
             return np.ascontiguousarray(
                 np.clip(img * 65535.0 + 0.5, 0.0, 65535.0).astype(np.uint16)
             )
-        # uint8 -> uint16 exact scaling (x * 257)
         return np.ascontiguousarray(img.astype(np.uint16) * np.uint16(257))
 
     if output_bit_depth == 8:
         if img.dtype == np.uint8:
             return np.ascontiguousarray(img)
         if img.dtype == np.uint16:
-            return np.ascontiguousarray((img >> 8).astype(np.uint8))
+            return np.ascontiguousarray(((img.astype(np.uint32) * 255 + 32768) >> 16).astype(np.uint8))
         return np.ascontiguousarray(
             np.clip(img * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
         )
@@ -202,10 +238,113 @@ def _convert_bit_depth(
     raise ValueError(f"Unsupported output_bit_depth: {output_bit_depth}. Expected 8, 16, or 32.")
 
 
-def extract_image_metadata(path: str | Path) -> ImageMetadata:
-    """Extract EXIF bytes, ICC profile, and dimensions without full RAW demosaicing."""
+def _populate_exif_camera_fields(pil_im: Image.Image, meta: ImageMetadata) -> None:
+    """Extract camera Make, Model, Lens, ISO, Aperture, Shutter, and Focal Length from EXIF."""
+    try:
+        exif = pil_im.getexif()
+        if not exif:
+            return
+        meta.orientation = int(exif.get(274, meta.orientation) or meta.orientation)
+        make = str(exif.get(271, "") or "").strip()
+        model = str(exif.get(272, "") or "").strip()
+        if make:
+            meta.camera_make = make
+        if model:
+            meta.camera_model = model
+
+        # Sub-IFD 0x8769 (ExifOffset) holds LensModel (42036), ISOSpeedRatings (34855), FNumber (33437), etc.
+        sub = {}
+        if hasattr(exif, "get_ifd"):
+            try:
+                sub = exif.get_ifd(0x8769) or {}
+            except Exception:
+                sub = {}
+
+        lens = str(sub.get(42036) or exif.get(42036) or "").strip()
+        if lens:
+            meta.lens_model = lens
+
+        iso_val = sub.get(34855) or exif.get(34855)
+        if isinstance(iso_val, (int, float)):
+            meta.iso = int(iso_val)
+        elif isinstance(iso_val, (tuple, list)) and iso_val:
+            meta.iso = int(iso_val[0])
+
+        fn = sub.get(33437) or exif.get(33437)
+        if fn is not None:
+            try:
+                meta.f_number = round(float(fn), 2)
+            except Exception:
+                pass
+
+        fl = sub.get(37386) or exif.get(37386)
+        if fl is not None:
+            try:
+                meta.focal_length_mm = round(float(fl), 1)
+            except Exception:
+                pass
+
+        et = sub.get(33434) or exif.get(33434)
+        if et is not None:
+            try:
+                et_f = float(et)
+                if 0 < et_f < 1.0:
+                    meta.exposure_time_str = f"1/{int(round(1.0 / et_f))}s"
+                elif et_f >= 1.0:
+                    meta.exposure_time_str = f"{et_f:.1f}s"
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def _populate_raw_sensor_metadata(raw: Any, meta: ImageMetadata) -> None:
+    """Capture RAW sensor white balance multipliers and bit-depth metadata safely."""
+    meta.is_color_tagged = True
+    meta.color_profile_id = "raw_camera"
+    meta.color_profile_description = "RAW Sensor (Ma trận màu máy ảnh 16-bit → Linear Rec.2020)"
+    meta.source_bit_depth = 16
+    try:
+        cwb = getattr(raw, "camera_whitebalance", None)
+        if cwb is not None and len(cwb) >= 3:
+            vals = [float(x) for x in cwb[:4]]
+            while len(vals) < 4:
+                vals.append(vals[1])
+            meta.camera_wb_multipliers = (vals[0], vals[1], vals[2], vals[3])
+    except Exception:
+        pass
+    try:
+        dwb = getattr(raw, "daylight_whitebalance", None)
+        if dwb is not None and len(dwb) >= 3:
+            vals = [float(x) for x in dwb[:4]]
+            while len(vals) < 4:
+                vals.append(vals[1])
+            meta.daylight_wb_multipliers = (vals[0], vals[1], vals[2], vals[3])
+    except Exception:
+        pass
+
+
+def _read_native_bit_depth_std(resolved: str) -> int:
+    """Detect whether a TIFF or PNG file stores 16-bit per channel samples."""
+    ext = Path(resolved).suffix.lower()
+    if ext not in (".tif", ".tiff", ".png"):
+        return 8
+    try:
+        arr = cv2.imread(resolved, cv2.IMREAD_UNCHANGED)
+        if arr is not None and arr.dtype == np.uint16:
+            return 16
+    except Exception:
+        pass
+    return 8
+
+
+def extract_image_metadata(
+    path: str | Path,
+    assumed_input_profile: str = "srgb",
+) -> ImageMetadata:
+    """Extract EXIF, embedded ICC profile classification, camera/lens metadata, and dimensions."""
     resolved = str(Path(path).resolve())
-    meta = ImageMetadata(is_raw=is_raw_file(resolved))
+    meta = ImageMetadata(is_raw=is_raw_file(resolved), assumed_input_profile=assumed_input_profile)
 
     if meta.is_raw:
         if rawpy is not None:
@@ -220,8 +359,8 @@ def extract_image_metadata(path: str | Path) -> ImageMetadata:
                     else:
                         meta.width, meta.height = raw_w, raw_h
                     meta.orientation = flip
+                    _populate_raw_sensor_metadata(raw, meta)
 
-                    # Try extracting EXIF & ICC from embedded JPEG preview (fast, zero demosaic)
                     try:
                         thumb = raw.extract_thumb()
                         if thumb.format == rawpy.ThumbFormat.JPEG and thumb.data:
@@ -232,25 +371,19 @@ def extract_image_metadata(path: str | Path) -> ImageMetadata:
                                     meta.exif_bytes = exif_bytes
                                 if icc:
                                     meta.icc_profile = icc
-                                try:
-                                    exif = im.getexif()
-                                    if exif:
-                                        meta.camera_make = str(exif.get(271, "") or "").strip()
-                                        meta.camera_model = str(exif.get(272, "") or "").strip()
-                                except Exception:
-                                    pass
+                                _populate_exif_camera_fields(im, meta)
                     except Exception:
                         pass
             except Exception:
                 pass
 
-        # Fallback: try reading TIFF/DNG EXIF header directly with Pillow if missing
         if meta.exif_bytes is None:
             try:
                 with Image.open(resolved) as pil_im:
                     meta.exif_bytes = pil_im.info.get("exif")
                     if meta.icc_profile is None:
                         meta.icc_profile = pil_im.info.get("icc_profile")
+                    _populate_exif_camera_fields(pil_im, meta)
             except Exception:
                 pass
         return meta
@@ -261,14 +394,15 @@ def extract_image_metadata(path: str | Path) -> ImageMetadata:
             meta.width, meta.height = pil_im.size
             meta.exif_bytes = pil_im.info.get("exif")
             meta.icc_profile = pil_im.info.get("icc_profile")
-            try:
-                exif = pil_im.getexif()
-                if exif:
-                    meta.orientation = int(exif.get(274, 1) or 1)
-                    meta.camera_make = str(exif.get(271, "") or "").strip()
-                    meta.camera_model = str(exif.get(272, "") or "").strip()
-            except Exception:
-                pass
+            _populate_exif_camera_fields(pil_im, meta)
+            if meta.orientation in (5, 6, 7, 8):
+                meta.width, meta.height = meta.height, meta.width
+            icc_info = inspect_icc_profile(meta.icc_profile, assumed_input_profile=assumed_input_profile)
+            meta.is_color_tagged = icc_info.is_tagged
+            meta.color_profile_id = icc_info.profile_id
+            meta.color_profile_description = icc_info.description
+            meta.assumed_input_profile = icc_info.assumed_profile_id
+        meta.source_bit_depth = _read_native_bit_depth_std(resolved)
     except Exception:
         pass
     return meta
@@ -279,10 +413,7 @@ def _extract_raw_embedded_thumb_rgb(
     target_size: Optional[int | Tuple[int, int]],
     flip: int,
 ) -> Tuple[Optional[np.ndarray], Optional[bytes], Optional[bytes]]:
-    """Extract embedded thumbnail from an already-opened rawpy object.
-
-    Returns (rgb_uint8, exif_bytes, icc_profile) or (None, None, None) if unavailable/invalid.
-    """
+    """Extract embedded thumbnail from an already-opened rawpy object, converting embedded ICC to sRGB."""
     try:
         thumb = raw.extract_thumb()
     except Exception:
@@ -293,10 +424,8 @@ def _extract_raw_embedded_thumb_rgb(
             with Image.open(io.BytesIO(thumb.data)) as im:
                 exif_bytes = im.info.get("exif")
                 icc_profile = im.info.get("icc_profile")
-                # Validate thumbnail has usable dimensions
                 if im.width < 32 or im.height < 32:
                     return None, exif_bytes, icc_profile
-                # Check if embedded JPEG already has EXIF orientation tag
                 has_exif_orient = False
                 try:
                     ex = im.getexif()
@@ -313,9 +442,7 @@ def _extract_raw_embedded_thumb_rgb(
                     elif target_size > 0 and max(im.size) > target_size:
                         im.thumbnail((target_size, target_size), Image.Resampling.LANCZOS)
                 arr = np.asarray(im, dtype=np.uint8)
-                # Some cameras store unrotated embedded JPEG without EXIF orientation while LibRaw knows flip
                 if not has_exif_orient and flip in (3, 5, 6):
-                    # Only rotate if embedded thumb orientation mismatches sensor aspect
                     sizes = raw.sizes
                     expected_portrait = (
                         sizes.height > sizes.width if flip in (0, 3) else sizes.width > sizes.height
@@ -323,6 +450,13 @@ def _extract_raw_embedded_thumb_rgb(
                     thumb_portrait = arr.shape[0] > arr.shape[1]
                     if expected_portrait != thumb_portrait and flip in (5, 6):
                         arr = _apply_exif_orientation_np(arr, flip)
+                # Convert Adobe RGB embedded RAW thumbnails to sRGB so filmstrip thumbnails match editor!
+                if icc_profile:
+                    info = inspect_icc_profile(icc_profile)
+                    if info.valid_icc and info.profile_id != "srgb":
+                        f32 = arr.astype(np.float32) * np.float32(1.0 / 255.0)
+                        srgb_f32, _ = encoded_rgb_to_srgb_display(f32, icc_bytes=icc_profile)
+                        arr = np.clip(srgb_f32 * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
                 return np.ascontiguousarray(arr), exif_bytes, icc_profile
         except Exception:
             return None, None, None
@@ -350,34 +484,53 @@ def _should_use_half_size_for_export(
     target_size: Optional[int | Tuple[int, int]],
     quality_mode: RawQualityMode,
 ) -> bool:
-    """Determine if half_size RAW decoding is safe for export without quality loss.
-
-    Rules:
-      - MAXIMUM quality ALWAYS uses full demosaicing (half_size=False).
-      - BALANCED quality only considers half_size when target_size is explicitly requested
-        AND half the sensor's long edge is still >= 1.25x the requested target_size
-        (providing comfortable oversampling headroom for clean INTER_AREA downsampling).
-      - FAST quality uses half_size when half sensor >= target_size.
-    """
     if quality_mode == RawQualityMode.MAXIMUM:
         return False
     if target_size is None:
         return False
-    if isinstance(target_size, tuple):
-        req_edge = max(target_size[0], target_size[1])
-    else:
-        req_edge = int(target_size)
+    req_edge = max(target_size[0], target_size[1]) if isinstance(target_size, tuple) else int(target_size)
     if req_edge <= 0:
         return False
-
     sensor_long = max(sensor_w, sensor_h)
     if sensor_long <= 0:
         return False
-
     half_long = sensor_long // 2
     if quality_mode == RawQualityMode.BALANCED:
         return half_long >= int(req_edge * 1.25)
     return half_long >= req_edge
+
+
+def compute_raw_user_wb_multipliers(
+    raw: Any,
+    kelvin: float,
+    tint: float = 0.0,
+) -> Tuple[float, float, float, float]:
+    """Compute sensor-space [R, G1, B, G2] RAW white balance multipliers for a target
+    correlated color temperature (2000..50000 K) and green/magenta tint (-150..+150)
+    anchored to the camera's calibrated `daylight_whitebalance` (5500 K reference).
+    """
+    base = [2.0, 1.0, 1.5, 1.0]
+    try:
+        dwb = getattr(raw, "daylight_whitebalance", None)
+        if dwb is not None and len(dwb) >= 3 and float(dwb[0]) > 0.05 and float(dwb[2]) > 0.05:
+            base = [float(dwb[0]), float(dwb[1] or 1.0), float(dwb[2]), float(dwb[3] if len(dwb) > 3 and dwb[3] else dwb[1] or 1.0)]
+    except Exception:
+        pass
+
+    k = float(np.clip(kelvin, 2000.0, 50000.0))
+    # Mired delta relative to 5500 K daylight calibration
+    dmired = (1_000_000.0 / 5500.0) - (1_000_000.0 / k)  # positive when k > 5500 (warmer -> boost R, cut B)
+    # Smooth exponential gain ratio in sensor space (~0.0038 per mired matches Planckian R/B slope)
+    r_factor = math.exp(dmired * 0.0038)
+    b_factor = math.exp(-dmired * 0.0038)
+    g_factor = math.exp(-float(np.clip(tint, -150.0, 150.0)) * 0.0022)
+
+    r_m = base[0] * r_factor
+    g1_m = base[1] * g_factor
+    b_m = base[2] * b_factor
+    g2_m = base[3] * g_factor
+    norm = max(min(r_m, g1_m, b_m, g2_m), 1e-4)
+    return (r_m / norm, g1_m / norm, b_m / norm, g2_m / norm)
 
 
 def _build_rawpy_params(
@@ -386,19 +539,59 @@ def _build_rawpy_params(
     use_half_size: bool,
     output_bps: int,
     no_auto_bright: bool = True,
+    *,
+    raw_obj: Any = None,
+    raw_wb_mode: str = "as_shot",
+    raw_wb_kelvin: Optional[float] = None,
+    raw_wb_tint: float = 0.0,
+    highlight_mode: str = "blend",
+    wide_gamut_rec2020: bool = False,
 ) -> Dict[str, Any]:
-    """Construct consistent rawpy.postprocess() parameters preserving RAW color science."""
+    """Construct RAW postprocess parameters using exact IEC 61966-2-1 TRC (2.4, 12.92),
+    configurable camera/custom sensor WB, highlight blending, and wide-gamut Rec.2020 output.
+    """
+    wb = (raw_wb_mode or "as_shot").strip().lower()
     params: Dict[str, Any] = {
         "use_camera_wb": True,
         "no_auto_bright": no_auto_bright,
         "output_bps": output_bps,
         "half_size": use_half_size,
-        "output_color": rawpy.ColorSpace.sRGB,
+        # Exact sRGB TRC (power 2.4, toe slope 12.92) instead of LibRaw default BT.709 (2.222, 4.5)!
+        "gamm": (2.4, 12.92),
     }
+
+    # White balance selection
+    if wb == "auto":
+        params["use_camera_wb"] = False
+        params["use_auto_wb"] = True
+    elif wb in RAW_WB_PRESETS_KELVIN:
+        preset_k, preset_tint = RAW_WB_PRESETS_KELVIN[wb]
+        params["use_camera_wb"] = False
+        params["use_auto_wb"] = False
+        params["user_mul"] = list(compute_raw_user_wb_multipliers(raw_obj, preset_k, preset_tint + raw_wb_tint))
+    elif wb == "custom" and raw_wb_kelvin is not None:
+        params["use_camera_wb"] = False
+        params["use_auto_wb"] = False
+        params["user_mul"] = list(compute_raw_user_wb_multipliers(raw_obj, raw_wb_kelvin, raw_wb_tint))
+
+    # Output primaries: wide-gamut Rec.2020 for linear working pipeline, sRGB for direct display
+    if wide_gamut_rec2020 and hasattr(rawpy.ColorSpace, "Rec2020"):
+        params["output_color"] = rawpy.ColorSpace.Rec2020
+    else:
+        params["output_color"] = rawpy.ColorSpace.sRGB
+
+    # Highlight preservation: Blend unclipped channels smoothly on previews & exports
+    if hasattr(rawpy, "HighlightMode") and profile in (RawDecodeProfile.PREVIEW, RawDecodeProfile.FULL_EXPORT):
+        hm = (highlight_mode or "blend").strip().lower()
+        if hm == "reconstruct" and hasattr(rawpy.HighlightMode, "ReconstructDefault"):
+            params["highlight"] = rawpy.HighlightMode.ReconstructDefault
+        elif hm == "blend" and hasattr(rawpy.HighlightMode, "Blend"):
+            params["highlight"] = rawpy.HighlightMode.Blend
+        elif hm == "clip" and hasattr(rawpy.HighlightMode, "Clip"):
+            params["highlight"] = rawpy.HighlightMode.Clip
 
     if profile == RawDecodeProfile.FULL_EXPORT:
         if quality_mode == RawQualityMode.MAXIMUM:
-            # Preserve maximum detail & color accuracy (AHD / DHT demosaicing)
             if hasattr(rawpy, "DemosaicAlgorithm"):
                 params["demosaic_algorithm"] = rawpy.DemosaicAlgorithm.AHD
         elif quality_mode == RawQualityMode.FAST:
@@ -421,27 +614,21 @@ def decode_raw(
     no_auto_bright: bool = True,
     extract_metadata: bool = False,
     cancel_event: Optional[threading.Event] = None,
+    output_color_space: str = "srgb",  # "srgb" | "linear_rec2020"
+    assumed_input_profile: str = "srgb",
+    raw_wb_mode: str = "as_shot",
+    raw_wb_kelvin: Optional[float] = None,
+    raw_wb_tint: float = 0.0,
+    highlight_mode: str = "blend",
 ) -> RawDecodeResult:
-    """Centralized RAW and standard image decoding API.
-
-    Args:
-        path: Path to a RAW file (CR2/CR3/NEF/ARW/DNG/RAF/ORF/RW2/PEF/SRW) or standard image.
-        profile: One of 'thumbnail', 'preview', 'ai_analysis', 'full_export'.
-        target_size: Optional max long edge (int) or (max_w, max_h) tuple.
-        output_bit_depth: 32 (float32 in [0..1]), 16 (uint16 in [0..65535]), or 8 (uint8 in [0..255]).
-        quality_mode: 'fast', 'balanced', or 'maximum'.
-        no_auto_bright: Keep True for deterministic RAW color science.
-        extract_metadata: Extract EXIF bytes & ICC profile (automatically enabled for full_export).
-        cancel_event: Optional threading.Event to abort obsolete decode requests early.
-
-    Returns:
-        RawDecodeResult containing the decoded RGB image and diagnostics.
-    """
+    """Centralized RAW and ICC-managed standard image decoding API."""
     t0 = time.perf_counter()
     _check_cancelled(cancel_event)
 
     prof = RawDecodeProfile(profile) if isinstance(profile, str) else profile
     qmode = RawQualityMode(quality_mode) if isinstance(quality_mode, str) else quality_mode
+    out_cs = (output_color_space or "srgb").strip().lower()
+    want_linear_rec2020 = out_cs == "linear_rec2020" and output_bit_depth == 32
     resolved = str(Path(path).resolve())
 
     if not os.path.isfile(resolved):
@@ -449,11 +636,14 @@ def decode_raw(
 
     want_meta = extract_metadata or (prof == RawDecodeProfile.FULL_EXPORT)
     raw_file = is_raw_file(resolved)
-    meta = ImageMetadata(is_raw=raw_file)
+    meta = ImageMetadata(
+        is_raw=raw_file,
+        assumed_input_profile=assumed_input_profile,
+        working_color_space="linear_rec2020" if want_linear_rec2020 else "srgb",
+    )
     used_embedded = False
     used_half = False
 
-    # Default target sizes per profile when caller doesn't specify one
     eff_target = target_size
     if eff_target is None:
         if prof == RawDecodeProfile.THUMBNAIL:
@@ -475,6 +665,7 @@ def decode_raw(
             sensor_h = int(getattr(sizes, "height", 0) or 0)
             meta.orientation = flip
             meta.width, meta.height = (sensor_h, sensor_w) if flip in (5, 6) else (sensor_w, sensor_h)
+            _populate_raw_sensor_metadata(raw, meta)
 
             if prof == RawDecodeProfile.THUMBNAIL:
                 thumb_rgb, exif_b, icc_b = _extract_raw_embedded_thumb_rgb(raw, eff_target, flip)
@@ -486,7 +677,6 @@ def decode_raw(
                     used_embedded = True
                     arr = _convert_bit_depth(thumb_rgb, output_bit_depth)
                 else:
-                    # Fallback to fast half-size 8-bit RAW decode
                     _check_cancelled(cancel_event)
                     used_half = True
                     pp = _build_rawpy_params(prof, RawQualityMode.FAST, True, 8, no_auto_bright=no_auto_bright)
@@ -496,7 +686,6 @@ def decode_raw(
 
             elif prof == RawDecodeProfile.PREVIEW:
                 _check_cancelled(cancel_event)
-                # Use half_size when sensor half-resolution covers the preview target
                 req_edge = max(eff_target) if isinstance(eff_target, tuple) else int(eff_target or 0)
                 sensor_long = max(sensor_w, sensor_h)
                 used_half = (
@@ -504,17 +693,29 @@ def decode_raw(
                     and req_edge > 0
                     and (sensor_long == 0 or (sensor_long // 2) >= int(req_edge * 0.85))
                 )
-                # 16-bit decode preserves highlight headroom for WebGL/XMP grading
                 pp_bps = 8 if (output_bit_depth == 8 and qmode == RawQualityMode.FAST) else 16
-                pp = _build_rawpy_params(prof, qmode, used_half, pp_bps, no_auto_bright=no_auto_bright)
+                pp = _build_rawpy_params(
+                    prof,
+                    qmode,
+                    used_half,
+                    pp_bps,
+                    no_auto_bright=no_auto_bright,
+                    raw_obj=raw,
+                    raw_wb_mode=raw_wb_mode,
+                    raw_wb_kelvin=raw_wb_kelvin,
+                    raw_wb_tint=raw_wb_tint,
+                    highlight_mode=highlight_mode,
+                    wide_gamut_rec2020=want_linear_rec2020,
+                )
                 decoded = raw.postprocess(**pp)
                 _check_cancelled(cancel_event)
                 decoded = _resize_to_target(decoded, eff_target)
                 arr = _convert_bit_depth(decoded, output_bit_depth)
+                if want_linear_rec2020:
+                    arr = srgb_eotf(arr)
 
             elif prof == RawDecodeProfile.AI_ANALYSIS:
                 _check_cancelled(cancel_event)
-                # Always deterministic: camera WB, no_auto_bright=True, 16-bit half_size -> float32
                 used_half = True
                 pp = _build_rawpy_params(
                     prof, RawQualityMode.BALANCED, True, 16, no_auto_bright=True
@@ -523,87 +724,150 @@ def decode_raw(
                 _check_cancelled(cancel_event)
                 decoded = _resize_to_target(decoded, eff_target)
                 arr = _convert_bit_depth(decoded, output_bit_depth)
+                if want_linear_rec2020:
+                    arr = srgb_eotf(arr)
 
             elif prof == RawDecodeProfile.FULL_EXPORT:
                 _check_cancelled(cancel_event)
                 if want_meta:
-                    # Extract EXIF & ICC from embedded preview before full demosaic
                     try:
                         thumb = raw.extract_thumb()
                         if thumb.format == rawpy.ThumbFormat.JPEG and thumb.data:
                             with Image.open(io.BytesIO(thumb.data)) as tim:
                                 meta.exif_bytes = tim.info.get("exif")
                                 meta.icc_profile = tim.info.get("icc_profile")
+                                _populate_exif_camera_fields(tim, meta)
                     except Exception:
                         pass
 
                 used_half = _should_use_half_size_for_export(sensor_w, sensor_h, eff_target, qmode)
-                # Always 16-bit RAW decode for full export to preserve highlights & tonal gradations
-                pp = _build_rawpy_params(prof, qmode, used_half, 16, no_auto_bright=no_auto_bright)
+                pp = _build_rawpy_params(
+                    prof,
+                    qmode,
+                    used_half,
+                    16,
+                    no_auto_bright=no_auto_bright,
+                    raw_obj=raw,
+                    raw_wb_mode=raw_wb_mode,
+                    raw_wb_kelvin=raw_wb_kelvin,
+                    raw_wb_tint=raw_wb_tint,
+                    highlight_mode=highlight_mode,
+                    wide_gamut_rec2020=want_linear_rec2020,
+                )
                 decoded = raw.postprocess(**pp)
                 _check_cancelled(cancel_event)
                 if eff_target is not None:
                     decoded = _resize_to_target(decoded, eff_target, interpolation=cv2.INTER_AREA)
                 arr = _convert_bit_depth(decoded, output_bit_depth)
+                if want_linear_rec2020:
+                    arr = srgb_eotf(arr)
             else:
                 raise ValueError(f"Unknown RAW decode profile: {prof}")
 
-        # Fallback TIFF/DNG EXIF extraction if embedded thumb didn't provide it
         if want_meta and meta.exif_bytes is None:
             try:
                 with Image.open(resolved) as pil_im:
                     meta.exif_bytes = pil_im.info.get("exif")
                     if meta.icc_profile is None:
                         meta.icc_profile = pil_im.info.get("icc_profile")
+                    _populate_exif_camera_fields(pil_im, meta)
             except Exception:
                 pass
     else:
-        # Standard image path (JPEG / PNG / TIFF / WebP / BMP)
+        # Standard image path (JPEG / PNG / TIFF / WebP / BMP) with full ICC Color Management
         _check_cancelled(cancel_event)
+        icc_bytes: Optional[bytes] = None
+        ext_low = Path(resolved).suffix.lower()
+
         with Image.open(resolved) as pil_img:
+            icc_bytes = pil_img.info.get("icc_profile")
+            icc_info = inspect_icc_profile(icc_bytes, assumed_input_profile=assumed_input_profile)
+            meta.icc_profile = icc_bytes
+            meta.is_color_tagged = icc_info.is_tagged
+            meta.color_profile_id = icc_info.profile_id
+            meta.color_profile_description = icc_info.description
+            meta.assumed_input_profile = icc_info.assumed_profile_id
+
             if want_meta:
                 meta.exif_bytes = pil_img.info.get("exif")
-                meta.icc_profile = pil_img.info.get("icc_profile")
-                try:
-                    ex = pil_img.getexif()
-                    if ex:
-                        meta.orientation = int(ex.get(274, 1) or 1)
-                except Exception:
-                    pass
+                _populate_exif_camera_fields(pil_img, meta)
 
-            # Use JPEG draft mode for super-fast thumbnail/analysis decoding
+            # Check if file is a true 16-bit RGB/Grayscale TIFF or PNG when 16/32-bit precision is requested
+            arr_native_16: Optional[np.ndarray] = None
             if (
-                prof in (RawDecodeProfile.THUMBNAIL, RawDecodeProfile.AI_ANALYSIS)
-                and pil_img.format == "JPEG"
-                and eff_target is not None
+                output_bit_depth in (16, 32)
+                and prof in (RawDecodeProfile.PREVIEW, RawDecodeProfile.FULL_EXPORT)
+                and ext_low in (".tif", ".tiff", ".png")
             ):
-                tw = eff_target[0] if isinstance(eff_target, tuple) else int(eff_target)
-                th = eff_target[1] if isinstance(eff_target, tuple) else int(eff_target)
-                if tw > 0 and th > 0:
-                    try:
-                        pil_img.draft("RGB", (tw * 2, th * 2))
-                    except Exception:
-                        pass
+                try:
+                    cv_raw = cv2.imread(resolved, cv2.IMREAD_UNCHANGED)
+                    if cv_raw is not None and cv_raw.dtype == np.uint16:
+                        meta.source_bit_depth = 16
+                        if cv_raw.ndim == 2:
+                            arr_native_16 = np.stack([cv_raw, cv_raw, cv_raw], axis=-1)
+                        elif cv_raw.ndim == 3 and cv_raw.shape[2] >= 3:
+                            arr_native_16 = cv2.cvtColor(cv_raw[..., :3], cv2.COLOR_BGR2RGB)
+                except Exception:
+                    arr_native_16 = None
 
-            pil_img = ImageOps.exif_transpose(pil_img)
-            _check_cancelled(cancel_event)
-
-            # Handle 16-bit PNG/TIFF cleanly when exporting or requesting 16/32-bit
-            if pil_img.mode in ("I;16", "I;16B", "I;16L") and output_bit_depth in (16, 32):
-                arr16 = np.asarray(pil_img, dtype=np.uint16)
-                arr_rgb = np.stack([arr16, arr16, arr16], axis=-1)
+            if arr_native_16 is not None:
+                arr_rgb: np.ndarray = arr_native_16
+                meta.width, meta.height = arr_rgb.shape[1], arr_rgb.shape[0]
+                if eff_target is not None:
+                    arr_rgb = _resize_to_target(arr_rgb, eff_target)
             else:
-                if pil_img.mode != "RGB":
-                    pil_img = pil_img.convert("RGB")
-                if prof == RawDecodeProfile.THUMBNAIL and eff_target is not None:
-                    box = eff_target if isinstance(eff_target, tuple) else (int(eff_target), int(eff_target))
-                    pil_img.thumbnail(box, Image.Resampling.LANCZOS)
-                arr_rgb = np.asarray(pil_img, dtype=np.uint8)
+                if (
+                    prof in (RawDecodeProfile.THUMBNAIL, RawDecodeProfile.AI_ANALYSIS)
+                    and pil_img.format == "JPEG"
+                    and eff_target is not None
+                ):
+                    tw = eff_target[0] if isinstance(eff_target, tuple) else int(eff_target)
+                    th = eff_target[1] if isinstance(eff_target, tuple) else int(eff_target)
+                    if tw > 0 and th > 0:
+                        try:
+                            pil_img.draft("RGB", (tw * 2, th * 2))
+                        except Exception:
+                            pass
 
-            meta.width, meta.height = arr_rgb.shape[1], arr_rgb.shape[0]
-            if eff_target is not None and prof != RawDecodeProfile.THUMBNAIL:
-                arr_rgb = _resize_to_target(arr_rgb, eff_target)
-            arr = _convert_bit_depth(arr_rgb, output_bit_depth)
+                pil_img = ImageOps.exif_transpose(pil_img)
+                _check_cancelled(cancel_event)
+
+                if pil_img.mode in ("I;16", "I;16B", "I;16L") and output_bit_depth in (16, 32):
+                    meta.source_bit_depth = 16
+                    arr16 = np.asarray(pil_img, dtype=np.uint16)
+                    arr_rgb = np.stack([arr16, arr16, arr16], axis=-1)
+                else:
+                    if pil_img.mode != "RGB":
+                        pil_img = pil_img.convert("RGB")
+                    if prof == RawDecodeProfile.THUMBNAIL and eff_target is not None:
+                        box = eff_target if isinstance(eff_target, tuple) else (int(eff_target), int(eff_target))
+                        pil_img.thumbnail(box, Image.Resampling.LANCZOS)
+                    arr_rgb = np.asarray(pil_img, dtype=np.uint8)
+
+                meta.width, meta.height = arr_rgb.shape[1], arr_rgb.shape[0]
+                if eff_target is not None and prof != RawDecodeProfile.THUMBNAIL:
+                    arr_rgb = _resize_to_target(arr_rgb, eff_target)
+
+            # Apply ICC input color management!
+            eff_input_id = icc_info.profile_id if icc_info.valid_icc else icc_info.assumed_profile_id
+            if want_linear_rec2020:
+                f32_enc = _convert_bit_depth(arr_rgb, 32)
+                arr, _ = encoded_rgb_to_working_linear(
+                    f32_enc,
+                    icc_bytes=icc_bytes,
+                    assumed_input_profile=assumed_input_profile,
+                )
+            elif eff_input_id != "srgb":
+                # Convert non-sRGB input (Adobe RGB, Display P3, ProPhoto RGB, Custom ICC) to sRGB
+                f32_enc = _convert_bit_depth(arr_rgb, 32)
+                srgb_f32, _ = encoded_rgb_to_srgb_display(
+                    f32_enc,
+                    icc_bytes=icc_bytes,
+                    assumed_input_profile=assumed_input_profile,
+                )
+                arr = _convert_bit_depth(srgb_f32, output_bit_depth)
+            else:
+                arr = _convert_bit_depth(arr_rgb, output_bit_depth)
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     h, w = arr.shape[:2]
@@ -618,5 +882,6 @@ def decode_raw(
         used_half_size=used_half,
         decode_ms=round(elapsed_ms, 2),
         memory_bytes=int(arr.nbytes),
+        output_color_space="linear_rec2020" if want_linear_rec2020 else "srgb",
         metadata=meta,
     )

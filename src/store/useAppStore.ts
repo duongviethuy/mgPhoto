@@ -17,6 +17,7 @@ import {
   AIModelItem,
   AdjustState,
   AlbumSummary,
+  AssumedInputProfileId,
   AutoDevelopProgressEvent,
   BeautyState,
   ComboPreset,
@@ -30,6 +31,7 @@ import {
   ExportProgressEvent,
   FaceBox,
   GPUInfo,
+  ImageColorProfileInfo,
   LocalMask,
   MaskAdjustments,
   MaskGeometry,
@@ -38,7 +40,9 @@ import {
   PhotoAnalysisResult,
   PhotoEditState,
   PhotoItem,
+  PointColorSwatch,
   PresetSummary,
+  SoftProofProfileId,
   XMPParams,
 } from '../types';
 
@@ -129,6 +133,13 @@ interface AppStore {
   activeMaskTool: MaskType | null;
   selectedMaskId: string | null;
   showMaskOverlay: boolean;
+  pointColorEyedropperActive: boolean;
+  selectedPointColorId: string | null;
+  softProofEnabled: boolean;
+  softProofProfile: SoftProofProfileId;
+  softProofGamutWarning: boolean;
+  assumedInputProfile: AssumedInputProfileId;
+  activeColorProfileInfo: ImageColorProfileInfo | null;
   detectedFaces: FaceBox[];
   renderElapsedMs: number;
   histogram: HistogramData | null;
@@ -213,6 +224,16 @@ interface AppStore {
   setActiveMaskTool: (tool: MaskType | null) => void;
   setSelectedMaskId: (id: string | null) => void;
   setShowMaskOverlay: (v: boolean) => void;
+  setPointColorEyedropperActive: (v: boolean) => void;
+  setSelectedPointColorId: (id: string | null) => void;
+  addPointColorSwatch: (swatch: Omit<PointColorSwatch, 'id' | 'name'> & { name?: string }) => PointColorSwatch | null;
+  updatePointColorSwatch: (id: string, patch: Partial<Omit<PointColorSwatch, 'id'>>) => void;
+  deletePointColorSwatch: (id: string) => void;
+  setSoftProofEnabled: (v: boolean) => void;
+  setSoftProofProfile: (p: SoftProofProfileId) => void;
+  setSoftProofGamutWarning: (v: boolean) => void;
+  setAssumedInputProfile: (p: AssumedInputProfileId) => void;
+  setActiveColorProfileInfo: (info: ImageColorProfileInfo | null) => void;
   pushActiveUndoSnapshot: () => void;
   addLocalMask: (type: MaskType, geometry?: Partial<MaskGeometry>) => LocalMask | null;
   updateLocalMask: (maskId: string, patch: Partial<Omit<LocalMask, 'id' | 'geometry' | 'adjustments'>>, pushUndo?: boolean) => void;
@@ -296,6 +317,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
   activeMaskTool: null,
   selectedMaskId: null,
   showMaskOverlay: true,
+  pointColorEyedropperActive: false,
+  selectedPointColorId: null,
+  softProofEnabled: false,
+  softProofProfile: 'srgb',
+  softProofGamutWarning: false,
+  assumedInputProfile: 'srgb',
+  activeColorProfileInfo: null,
   detectedFaces: [],
   renderElapsedMs: 0,
   histogram: null,
@@ -1410,6 +1438,99 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
   setActiveLutId: (id) => set({ activeLutId: id }),
   setLutStrength: (v) => set({ lutStrength: v }),
+
+  setPointColorEyedropperActive: (v) =>
+    set((s) => ({
+      pointColorEyedropperActive: v,
+      cropMode: v ? false : s.cropMode,
+      manualFaceMode: v ? false : s.manualFaceMode,
+      activeMaskTool: v ? null : s.activeMaskTool,
+    })),
+
+  setSelectedPointColorId: (id) => set({ selectedPointColorId: id }),
+
+  addPointColorSwatch: (swatch) => {
+    const { activePhotoId, editsByPhoto, undoStackByPhoto } = get();
+    if (!activePhotoId) return null;
+    const prev = cloneEdit(editsByPhoto[activePhotoId] || createDefaultEdit());
+    const cur = cloneEdit(prev);
+    const list = [...(cur.xmp.point_colors || [])];
+    if (list.length >= 8) {
+      get().showToast('Tối đa 8 mẫu Điểm màu cho mỗi ảnh.', 'warning');
+      return null;
+    }
+    const created: PointColorSwatch = {
+      id: `pc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: swatch.name || `Màu ${list.length + 1}`,
+      enabled: swatch.enabled ?? true,
+      src_hue: swatch.src_hue,
+      src_sat: swatch.src_sat,
+      src_lum: swatch.src_lum,
+      hue_shift: swatch.hue_shift ?? 0,
+      sat_shift: swatch.sat_shift ?? 0,
+      lum_shift: swatch.lum_shift ?? 0,
+      hue_range: swatch.hue_range ?? 50,
+      sat_range: swatch.sat_range ?? 50,
+      lum_range: swatch.lum_range ?? 50,
+    };
+    list.push(created);
+    cur.xmp.point_colors = list;
+    const prevStack = (undoStackByPhoto[activePhotoId] || []).slice(-19);
+    set((s) => ({
+      editsByPhoto: { ...s.editsByPhoto, [activePhotoId]: cur },
+      selectedPointColorId: created.id,
+      pointColorEyedropperActive: false,
+      undoStackByPhoto: { ...s.undoStackByPhoto, [activePhotoId]: [...prevStack, prev] },
+      redoStackByPhoto: { ...s.redoStackByPhoto, [activePhotoId]: [] },
+      saveStatus: 'saving',
+    }));
+    void savePhotoEditToDB(activePhotoId, cur).finally(() =>
+      set({ saveStatus: 'saved', lastSavedAt: Date.now() })
+    );
+    return created;
+  },
+
+  updatePointColorSwatch: (id, patch) => {
+    const { activePhotoId, editsByPhoto } = get();
+    if (!activePhotoId) return;
+    const cur = cloneEdit(editsByPhoto[activePhotoId] || createDefaultEdit());
+    cur.xmp.point_colors = (cur.xmp.point_colors || []).map((pc) =>
+      pc.id === id ? { ...pc, ...patch } : pc
+    );
+    set((s) => ({
+      editsByPhoto: { ...s.editsByPhoto, [activePhotoId]: cur },
+      saveStatus: 'saving',
+    }));
+    void savePhotoEditToDB(activePhotoId, cur).finally(() =>
+      set({ saveStatus: 'saved', lastSavedAt: Date.now() })
+    );
+  },
+
+  deletePointColorSwatch: (id) => {
+    const { activePhotoId, editsByPhoto, undoStackByPhoto, selectedPointColorId } = get();
+    if (!activePhotoId) return;
+    const prev = cloneEdit(editsByPhoto[activePhotoId] || createDefaultEdit());
+    const cur = cloneEdit(prev);
+    cur.xmp.point_colors = (cur.xmp.point_colors || []).filter((pc) => pc.id !== id);
+    const prevStack = (undoStackByPhoto[activePhotoId] || []).slice(-19);
+    set((s) => ({
+      editsByPhoto: { ...s.editsByPhoto, [activePhotoId]: cur },
+      selectedPointColorId:
+        selectedPointColorId === id ? cur.xmp.point_colors?.[0]?.id ?? null : selectedPointColorId,
+      undoStackByPhoto: { ...s.undoStackByPhoto, [activePhotoId]: [...prevStack, prev] },
+      redoStackByPhoto: { ...s.redoStackByPhoto, [activePhotoId]: [] },
+      saveStatus: 'saving',
+    }));
+    void savePhotoEditToDB(activePhotoId, cur).finally(() =>
+      set({ saveStatus: 'saved', lastSavedAt: Date.now() })
+    );
+  },
+
+  setSoftProofEnabled: (v) => set({ softProofEnabled: v }),
+  setSoftProofProfile: (p) => set({ softProofProfile: p }),
+  setSoftProofGamutWarning: (v) => set({ softProofGamutWarning: v }),
+  setAssumedInputProfile: (p) => set({ assumedInputProfile: p }),
+  setActiveColorProfileInfo: (info) => set({ activeColorProfileInfo: info }),
 
   showToast: (msg, variant) => {
     const inferred: ToastVariant =
