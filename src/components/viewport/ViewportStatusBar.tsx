@@ -53,9 +53,9 @@ export const ViewportStatusBar: React.FC<ViewportStatusBarProps> = ({
   return (
     <div
       onMouseDown={(e) => e.stopPropagation()}
-      className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none"
+      className="absolute bottom-3.5 left-4 right-4 flex items-center justify-center sm:justify-between gap-2 pointer-events-none"
     >
-      <div className="pointer-events-auto h-7 flex items-center gap-2 bg-[#161B22]/90 backdrop-blur border border-[#262E3D] px-2.5 rounded-lg shadow-lg text-[11px] text-[#9CA3AF] whitespace-nowrap min-w-0">
+      <div className="hidden sm:flex pointer-events-auto h-8 items-center gap-2.5 bg-[var(--panel-bg)] border border-[var(--border-strong)] px-3 rounded-xl shadow-lg text-[11px] text-[var(--text-secondary)] whitespace-nowrap min-w-0">
         <span className="font-semibold text-[#F3F4F6] max-w-[150px] xl:max-w-[200px] truncate">
           {activePhoto.name}
         </span>
@@ -96,7 +96,7 @@ export const ViewportStatusBar: React.FC<ViewportStatusBarProps> = ({
 
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className="pointer-events-auto h-7 flex items-center gap-0.5 bg-[#161B22]/90 backdrop-blur border border-[#262E3D] px-1 rounded-lg shadow-lg shrink-0"
+        className="pointer-events-auto h-8 flex items-center gap-0.5 bg-[var(--panel-bg)] border border-[var(--border-strong)] px-1.5 rounded-xl shadow-lg shrink-0"
       >
         <button
           onClick={onSetFit}

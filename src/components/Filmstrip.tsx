@@ -408,26 +408,26 @@ export const Filmstrip: React.FC = () => {
   return (
     showStrip && <div data-filmstrip="true" tabIndex={-1} className="h-[122px] shrink-0 bg-[#161B22] border-t border-[#262E3D] flex flex-col select-none outline-none" data-tooltips={tooltipsEnabled}>
       {/* Mini Toolbar */}
-      <div className="h-8 px-3 border-b border-[#262E3D] flex items-center justify-between text-[11px] text-[#9CA3AF] gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className="shrink-0 whitespace-nowrap">
-            Album: <b className="text-[#F3F4F6]">{photos.length}</b> • Đang chọn:{' '}
-            <b className="text-[#60A5FA]">{selectedPhotoIds.length}</b>
+      <div className="h-8 px-3 border-b border-[var(--border)] flex items-center justify-between text-[11px] text-[var(--text-secondary)] gap-2 overflow-hidden">
+        <div className="flex items-center gap-2.5 min-w-0 overflow-hidden">
+          <span className="shrink-0 whitespace-nowrap tabular-nums">
+            Album: <b className="text-[var(--text-primary)]">{photos.length}</b> • Chọn:{' '}
+            <b className="text-[#38bdf8]">{selectedPhotoIds.length}</b>
           </span>
 
           <button
             onClick={selectAllPhotos}
-            className="text-[#60A5FA] hover:underline font-medium shrink-0 whitespace-nowrap"
+            className="hidden sm:inline text-[#60A5FA] hover:underline font-medium shrink-0 whitespace-nowrap"
           >
             Chọn tất cả
           </button>
 
           <button
             onClick={() => setSweepMode((v) => !v)}
-            className={`flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors shrink-0 whitespace-nowrap ${
+            className={`hidden sm:flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors shrink-0 whitespace-nowrap ${
               sweepMode
-                ? 'bg-[#3B82F6] text-white border-[#3B82F6]'
-                : 'bg-[#1E2530] hover:bg-[#262F3D] text-[#D1D5DB] border-[#262E3D]'
+                ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
+                : 'bg-[var(--panel-elevated)] hover:bg-[var(--surface-hover)] text-[var(--text-primary)] border-[var(--border)]'
             }`}
             title="Bật chế độ Quét chọn: kéo chuột qua nhiều ảnh để chọn nhanh hàng loạt"
           >
@@ -632,14 +632,14 @@ export const Filmstrip: React.FC = () => {
                     selectPhoto(photo.id, e.ctrlKey || e.metaKey, e.shiftKey);
                   }
                 }}
-                className={`absolute top-2 h-[72px] rounded-lg overflow-hidden cursor-pointer border-2 transition-all duration-150 bg-[#0D1117] ${
+                className={`absolute top-2 h-[72px] rounded-xl overflow-hidden cursor-pointer border-2 transition-all duration-150 bg-[var(--input-bg)] ${
                   isDragOver
-                    ? 'border-[#3B82F6] ring-2 ring-[#3B82F6]/40'
+                    ? 'border-[#38bdf8] ring-2 ring-[#38bdf8]/40'
                     : isActive
-                    ? 'border-[#3B82F6] shadow-[0_0_0_2px_rgba(59,130,246,0.3)] z-10'
+                    ? 'border-[#38bdf8] z-10'
                     : isSelected
-                    ? 'border-[#60A5FA] ring-1 ring-[#60A5FA]/40'
-                    : 'border-[#262E3D] hover:border-[#4B5563]'
+                    ? 'border-[var(--accent)]'
+                    : 'border-[var(--border)] hover:border-[var(--border-strong)]'
                 } ${draggedId === photo.id ? 'opacity-45' : ''}`}
                 title={`${idx + 1}. ${photo.name}${photo.is_raw ? ' • Ảnh RAW' : ''}${isEdited ? (edit?.preset_name ? ` • Đã chỉnh (Bộ màu: ${edit.preset_name})` : ' • Đã chỉnh sửa') : ''}${isAnalyzed || hasAI ? ' • Đã cân chỉnh tự động' : ''}${isExported ? ' • Đã xuất ảnh' : ''}${isExportFailed ? ' • Xuất ảnh gặp lỗi' : ''}`}
               >
@@ -653,15 +653,18 @@ export const Filmstrip: React.FC = () => {
                   className="w-full h-full object-cover pointer-events-none"
                 />
 
-                {/* Simplified Overlays: Active/Multi-select + RAW State */}
-                <div className="absolute top-1 left-1 flex items-center gap-0.5 pointer-events-none">
+                {/* Số thứ tự khung ảnh & trạng thái RAW gọn sắc nét */}
+                <div className="absolute top-1 left-1 flex items-center gap-1 pointer-events-none">
+                  <span className="px-1 py-[0.5px] rounded bg-[#0b1220]/80 text-[#f8fafc] text-[10px] font-bold tabular-nums">
+                    {String(idx + 1).padStart(2, '0')}
+                  </span>
                   {selectedPhotoIds.length > 1 && isSelected && (
-                    <span className="w-3.5 h-3.5 rounded bg-[#3B82F6] text-white flex items-center justify-center shadow">
+                    <span className="w-3.5 h-3.5 rounded bg-[var(--accent)] text-white flex items-center justify-center">
                       <Check className="w-2.5 h-2.5" />
                     </span>
                   )}
                   {photo.is_raw && (
-                    <span className="px-1 py-[0.5px] rounded bg-amber-500/90 text-white text-[9px] font-bold">
+                    <span className="px-1 py-[0.5px] rounded bg-amber-500/90 text-[#1c1202] text-[10px] font-bold">
                       RAW
                     </span>
                   )}
@@ -680,7 +683,7 @@ export const Filmstrip: React.FC = () => {
                   </div>
                 )}
 
-                <div className="absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/70 to-transparent px-1 py-0.5 text-[9px] text-white truncate pointer-events-none">
+                <div className="absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/70 to-transparent px-1 py-0.5 text-[10px] text-white truncate pointer-events-none">
                   {photo.name}
                 </div>
               </div>

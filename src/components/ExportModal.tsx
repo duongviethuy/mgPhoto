@@ -710,7 +710,7 @@ export const ExportModal: React.FC = () => {
               <button
                 disabled={targetPhotos.length === 0 || wouldOverwriteOriginals}
                 onClick={handleStartExport}
-                className="mg-btn flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs font-semibold shadow-sm disabled:opacity-35"
+                className="mg-btn flex items-center gap-1.5 px-5 py-2 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-bold disabled:opacity-35"
               >
                 <Download className="w-3.5 h-3.5" />
                 Bắt đầu xuất ({targetPhotos.length} ảnh)

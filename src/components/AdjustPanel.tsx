@@ -51,6 +51,8 @@ export const AdjustPanel: React.FC = () => {
   }, []);
 
   // Selector chọn lọc: chỉ đăng ký đúng những trường cần cho thanh điều phối để tránh re-render thừa
+  const activeAdjustTab = useAppStore((s) => s.activeAdjustTab);
+  const setActiveAdjustTab = useAppStore((s) => s.setActiveAdjustTab);
   const activePhotoId = useAppStore((s) => s.activePhotoId);
   const photos = useAppStore((s) => s.photos);
   const edit = useAppStore((s) =>
@@ -67,7 +69,8 @@ export const AdjustPanel: React.FC = () => {
   const setCropMode = useAppStore((s) => s.setCropMode);
   const showToast = useAppStore((s) => s.showToast);
 
-  const [mainTab, setMainTab] = useState<'basic' | 'advanced' | 'masks' | 'ai'>('basic');
+  const mainTab = activeAdjustTab;
+  const setMainTab = setActiveAdjustTab;
   const [toolSearch, setToolSearch] = useState('');
   const [openSections, setOpenSections] = useState<Record<DevelopSectionKey, boolean>>({
     light: true,
@@ -198,7 +201,7 @@ export const AdjustPanel: React.FC = () => {
   return (
     <aside
       data-adjust-panel="true"
-      className="w-[312px] xl:w-[336px] shrink-0 bg-[#161B22] border-l border-[#262E3D] flex flex-col h-full overflow-hidden"
+      className="hidden sm:flex w-[312px] xl:w-[340px] shrink-0 bg-[var(--panel-bg)] border-l border-[var(--border)] flex-col h-full overflow-hidden"
     >
       <input
         id="lut-upload-input"
@@ -210,90 +213,91 @@ export const AdjustPanel: React.FC = () => {
         className="hidden"
       />
 
-      {/* Thanh chuyển đổi 4 tab: Cơ bản | Nâng cao | Mặt nạ | Tự động */}
-      <div className="p-2.5 border-b border-[#262E3D] space-y-2">
+      {/* Thanh chuyển đổi 4 tab gạch chân sạch sẽ (đồng bộ Lộ trình trên TopBar) */}
+      <div className="border-b border-[var(--border)] shrink-0">
         <div
           role="tablist"
           aria-label="Cấp độ chỉnh sửa"
-          className="grid grid-cols-4 bg-[#0D1117] p-1 rounded-xl border border-[#262E3D] text-[10.5px] font-medium gap-0.5"
+          className="grid grid-cols-4 text-[11px] font-semibold"
         >
           <button
             role="tab"
             aria-selected={mainTab === 'basic'}
             onClick={() => setMainTab('basic')}
-            className={`mg-btn py-1.5 rounded-lg flex items-center justify-center gap-1 whitespace-nowrap ${
+            className={`mg-tab-underline py-3 flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
               mainTab === 'basic'
-                ? 'bg-[var(--accent)] text-white font-bold shadow-sm'
-                : 'text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-[#1E2530]'
+                ? 'text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
             title="Chỉnh sửa nhanh ánh sáng, cân bằng trắng, màu sắc và độ nét cơ bản"
           >
-            <SlidersHorizontal className={`w-3 h-3 shrink-0 ${mainTab === 'basic' ? 'text-white' : 'text-[#60A5FA]'}`} />
+            <SlidersHorizontal className={`w-3.5 h-3.5 shrink-0 ${mainTab === 'basic' ? 'text-[#38bdf8]' : 'text-[var(--text-muted)]'}`} />
             Cơ bản
           </button>
           <button
             role="tab"
             aria-selected={mainTab === 'advanced'}
             onClick={() => setMainTab('advanced')}
-            className={`mg-btn py-1.5 rounded-lg flex items-center justify-center gap-1 whitespace-nowrap ${
+            className={`mg-tab-underline py-3 flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
               mainTab === 'advanced'
-                ? 'bg-[var(--accent)] text-white font-bold shadow-sm'
-                : 'text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-[#1E2530]'
+                ? 'text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
             title="Chỉnh sửa chuyên sâu: Bộ trộn màu, Đường cong ánh sáng, Phân màu, Chi tiết, Bộ màu 3D"
           >
-            <Palette className={`w-3 h-3 shrink-0 ${mainTab === 'advanced' ? 'text-white' : 'text-[#60A5FA]'}`} />
+            <Palette className={`w-3.5 h-3.5 shrink-0 ${mainTab === 'advanced' ? 'text-[#38bdf8]' : 'text-[var(--text-muted)]'}`} />
             Nâng cao
           </button>
           <button
             role="tab"
             aria-selected={mainTab === 'masks'}
             onClick={() => setMainTab('masks')}
-            className={`mg-btn py-1.5 rounded-lg flex items-center justify-center gap-1 whitespace-nowrap ${
+            className={`mg-tab-underline py-3 flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
               mainTab === 'masks'
-                ? 'bg-[var(--accent)] text-white font-bold shadow-sm'
-                : 'text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-[#1E2530]'
+                ? 'text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
             title="Tạo và chỉnh sửa mặt nạ cục bộ (Tròn/Elip, Chữ nhật, Chuyển sắc tuyến tính)"
           >
-            <Layers className={`w-3 h-3 shrink-0 ${mainTab === 'masks' ? 'text-white' : 'text-[#60A5FA]'}`} />
+            <Layers className={`w-3.5 h-3.5 shrink-0 ${mainTab === 'masks' ? 'text-[#38bdf8]' : 'text-[var(--text-muted)]'}`} />
             <span>Mặt nạ{maskCount > 0 ? ` (${maskCount})` : ''}</span>
           </button>
           <button
             role="tab"
+            data-tone="ai"
             aria-selected={mainTab === 'ai'}
             onClick={() => setMainTab('ai')}
-            className={`mg-btn py-1.5 rounded-lg flex items-center justify-center gap-1 whitespace-nowrap ${
+            className={`mg-tab-underline py-3 flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
               mainTab === 'ai'
-                ? 'bg-[#06B6D4] text-white font-bold shadow-sm'
-                : 'text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-[#1E2530]'
+                ? 'text-[#22d3ee]'
+                : 'text-[var(--text-secondary)] hover:text-[#22d3ee]'
             }`}
             title="Tự động cân chỉnh ánh sáng, màu sắc, làm đẹp chân dung và khử nhiễu"
           >
-            <WandSparkles className={`w-3 h-3 shrink-0 ${mainTab === 'ai' ? 'text-white' : 'text-[#06B6D4]'}`} />
+            <WandSparkles className={`w-3.5 h-3.5 shrink-0 ${mainTab === 'ai' ? 'text-[#06b6d4]' : 'text-[#06b6d4]/75'}`} />
             Tự động
           </button>
         </div>
 
-        <div className="flex items-center justify-between gap-2 px-0.5">
-          <span className="text-[10.5px] font-medium text-[#9CA3AF] truncate whitespace-nowrap">
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2 bg-[var(--input-bg)]/60 border-t border-[var(--border)]">
+          <span className="text-[11px] font-medium text-[var(--text-secondary)] truncate whitespace-nowrap">
             {mainTab === 'basic'
-              ? 'Chỉnh sửa cơ bản'
+              ? 'Tinh chỉnh cơ bản'
               : mainTab === 'advanced'
-              ? 'Chỉnh sửa nâng cao'
+              ? 'Công cụ chuyên sâu'
               : mainTab === 'masks'
               ? 'Mặt nạ cục bộ'
-              : 'Cân chỉnh tự động & Làm đẹp'}
+              : 'Tự động cân chỉnh & Làm đẹp'}
           </span>
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             {mainTab !== 'ai' && (
               <button
                 disabled={disabled}
                 onClick={() => setCropMode(!cropMode)}
-                className={`mg-btn px-2 py-0.5 rounded text-[10.5px] font-semibold flex items-center gap-1 border whitespace-nowrap shrink-0 disabled:opacity-35 ${
+                className={`mg-btn px-2 py-1 rounded-md text-[10.5px] font-semibold flex items-center gap-1 border whitespace-nowrap shrink-0 disabled:opacity-35 ${
                   cropMode
-                    ? 'bg-[#3B82F6] text-white border-[#3B82F6]'
-                    : 'bg-[#1E2530] text-[#D1D5DB] border-[#262E3D] hover:bg-[#262F3D]'
+                    ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
+                    : 'bg-[var(--panel-elevated)] text-[var(--text-primary)] border-[var(--border)] hover:bg-[var(--surface-hover)]'
                 }`}
                 title="Cắt tỉ lệ khung hình và xoay ảnh (Phím C)"
               >
@@ -311,7 +315,7 @@ export const AdjustPanel: React.FC = () => {
                 }
                 resetActiveEdit();
               }}
-              className="mg-btn px-2 py-0.5 rounded text-[10.5px] text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-[#1E2530] flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-35"
+              className="mg-btn px-2 py-1 rounded-md text-[10.5px] text-[var(--text-secondary)] hover:text-red-300 hover:bg-red-500/10 flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-35"
               title="Đặt lại toàn bộ thông số của ảnh hiện tại về trạng thái gốc"
             >
               <RotateCcw className="w-3 h-3 shrink-0" />
@@ -376,7 +380,7 @@ export const AdjustPanel: React.FC = () => {
       )}
 
       {/* Nút đồng bộ xuống toàn bộ Album */}
-      <div className="p-2.5 border-t border-[#262E3D] bg-[#0D1117]/70">
+      <div className="p-3 border-t border-[var(--border)] bg-[var(--input-bg)]/80">
         <button
           disabled={disabled || photos.length <= 1}
           onClick={() => {
@@ -388,10 +392,10 @@ export const AdjustPanel: React.FC = () => {
               syncActiveToAlbum();
             }
           }}
-          className="w-full py-2 rounded-xl bg-[#1E2530] hover:bg-[#1E3A5F] border border-[#262E3D] hover:border-[#3B82F6]/50 text-xs font-semibold text-[#E5E7EB] hover:text-[#93C5FD] flex items-center justify-center gap-1.5 transition-colors disabled:opacity-35"
+          className="mg-btn w-full py-2 rounded-xl bg-[var(--panel-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--border-strong)] text-xs font-semibold text-[var(--text-primary)] flex items-center justify-center gap-1.5 disabled:opacity-35"
           title="Áp dụng màu sắc và thông số chỉnh sửa của ảnh này cho toàn bộ album (sẽ hỏi xác nhận trước)"
         >
-          <Layers className="w-3.5 h-3.5" />
+          <Layers className="w-3.5 h-3.5 text-[#38bdf8]" />
           Áp dụng cho toàn bộ album ({photos.length})
         </button>
       </div>

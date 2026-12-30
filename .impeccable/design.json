@@ -1,0 +1,559 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-29T15:56:00.000Z",
+  "title": "Design System: mgPhoto",
+  "extensions": {
+    "colorMeta": {
+      "studio-blue": {
+        "role": "primary",
+        "displayName": "Studio Blue",
+        "canonical": "#3b82f6",
+        "tonalRamp": [
+          "#0f2347",
+          "#17356b",
+          "#1d4ed8",
+          "#2563eb",
+          "#3b82f6",
+          "#60a5fa",
+          "#93c5fd",
+          "#dbeafe"
+        ]
+      },
+      "studio-blue-deep": {
+        "role": "primary",
+        "displayName": "Studio Blue Deep",
+        "canonical": "#2563eb",
+        "tonalRamp": [
+          "#0b1c3d",
+          "#142d61",
+          "#1e40af",
+          "#1d4ed8",
+          "#2563eb",
+          "#3b82f6",
+          "#60a5fa",
+          "#bfdbfe"
+        ]
+      },
+      "ai-teal": {
+        "role": "secondary",
+        "displayName": "AI Teal",
+        "canonical": "#06b6d4",
+        "tonalRamp": [
+          "#072a33",
+          "#0b414f",
+          "#0e7490",
+          "#0891b2",
+          "#06b6d4",
+          "#22d3ee",
+          "#67e8f9",
+          "#cffafe"
+        ]
+      },
+      "ai-teal-deep": {
+        "role": "secondary",
+        "displayName": "AI Teal Deep",
+        "canonical": "#0891b2",
+        "tonalRamp": [
+          "#06222b",
+          "#0a3946",
+          "#155e75",
+          "#0e7490",
+          "#0891b2",
+          "#06b6d4",
+          "#67e8f9",
+          "#ecfeff"
+        ]
+      },
+      "ai-tint": {
+        "role": "secondary",
+        "displayName": "AI Tint Surface",
+        "canonical": "#11222b",
+        "tonalRamp": [
+          "#0a151b",
+          "#11222b",
+          "#16303d",
+          "#1d4456",
+          "#2a6078",
+          "#6aa0b8",
+          "#b3dbe9",
+          "#ecfeff"
+        ]
+      },
+      "obsidian-canvas": {
+        "role": "neutral",
+        "displayName": "Obsidian Canvas",
+        "canonical": "#0d1117",
+        "tonalRamp": [
+          "#0d1117",
+          "#161b22",
+          "#1e2530",
+          "#262f3d",
+          "#4b5563",
+          "#8b949e",
+          "#c9d1d9",
+          "#f2f4f7"
+        ]
+      },
+      "viewer-slate": {
+        "role": "neutral",
+        "displayName": "Viewer Slate",
+        "canonical": "#12161d",
+        "tonalRamp": [
+          "#111318",
+          "#12161d",
+          "#24282f",
+          "#3a404a",
+          "#5c6470",
+          "#747b84",
+          "#b8bfc8",
+          "#e6e9ee"
+        ]
+      },
+      "panel-slate": {
+        "role": "neutral",
+        "displayName": "Panel Slate",
+        "canonical": "#161b22",
+        "tonalRamp": [
+          "#0d1117",
+          "#161b22",
+          "#1e2530",
+          "#2b3444",
+          "#4b5563",
+          "#7d8898",
+          "#cbd5e1",
+          "#ffffff"
+        ]
+      },
+      "elevated-slate": {
+        "role": "neutral",
+        "displayName": "Elevated Slate",
+        "canonical": "#1e2530",
+        "tonalRamp": [
+          "#11161f",
+          "#1e2530",
+          "#262f3d",
+          "#364152",
+          "#526075",
+          "#8391a6",
+          "#cbd5e1",
+          "#f7f8fa"
+        ]
+      },
+      "hover-slate": {
+        "role": "neutral",
+        "displayName": "Hover Slate",
+        "canonical": "#262f3d",
+        "tonalRamp": [
+          "#151b24",
+          "#262f3d",
+          "#334054",
+          "#475569",
+          "#64748b",
+          "#94a3b8",
+          "#cbd5e1",
+          "#e9edf2"
+        ]
+      },
+      "hairline-slate": {
+        "role": "neutral",
+        "displayName": "Hairline Slate",
+        "canonical": "#262e3d",
+        "tonalRamp": [
+          "#141922",
+          "#262e3d",
+          "#364152",
+          "#4b586e",
+          "#6b7991",
+          "#98a5ba",
+          "#dce1e8",
+          "#f1f5f9"
+        ]
+      },
+      "border-strong-slate": {
+        "role": "neutral",
+        "displayName": "Border Strong Slate",
+        "canonical": "#364152",
+        "tonalRamp": [
+          "#1a202b",
+          "#293342",
+          "#364152",
+          "#4c5a70",
+          "#6c7b94",
+          "#9aa7bd",
+          "#c8d0da",
+          "#eef2f6"
+        ]
+      },
+      "chalk-primary": {
+        "role": "neutral",
+        "displayName": "Chalk Primary",
+        "canonical": "#f3f4f6",
+        "tonalRamp": [
+          "#202630",
+          "#374151",
+          "#4b5563",
+          "#6b7280",
+          "#9ca3af",
+          "#d1d5db",
+          "#e5e7eb",
+          "#f3f4f6"
+        ]
+      },
+      "pewter-secondary": {
+        "role": "neutral",
+        "displayName": "Pewter Secondary",
+        "canonical": "#9ca3af",
+        "tonalRamp": [
+          "#242a34",
+          "#3d4654",
+          "#586474",
+          "#718096",
+          "#9ca3af",
+          "#bcc3ce",
+          "#dde1e7",
+          "#f3f5f8"
+        ]
+      },
+      "ash-muted": {
+        "role": "neutral",
+        "displayName": "Ash Muted",
+        "canonical": "#6b7280",
+        "tonalRamp": [
+          "#1f242c",
+          "#353c47",
+          "#4d5563",
+          "#6b7280",
+          "#8991a0",
+          "#aeb5c2",
+          "#d4d8e0",
+          "#f1f3f6"
+        ]
+      },
+      "emerald-ok": {
+        "role": "semantic",
+        "displayName": "Emerald OK",
+        "canonical": "#10b981",
+        "tonalRamp": [
+          "#062e22",
+          "#065f46",
+          "#047857",
+          "#059669",
+          "#10b981",
+          "#34d399",
+          "#6ee7b7",
+          "#ecfdf5"
+        ]
+      },
+      "amber-caution": {
+        "role": "semantic",
+        "displayName": "Amber Caution",
+        "canonical": "#f59e0b",
+        "tonalRamp": [
+          "#3b2004",
+          "#78350f",
+          "#b45309",
+          "#d97706",
+          "#f59e0b",
+          "#fbbf24",
+          "#fde68a",
+          "#fffbeb"
+        ]
+      },
+      "crimson-alert": {
+        "role": "semantic",
+        "displayName": "Crimson Alert",
+        "canonical": "#ef4444",
+        "tonalRamp": [
+          "#3b0d11",
+          "#7f1d1d",
+          "#b91c1c",
+          "#dc2626",
+          "#ef4444",
+          "#f87171",
+          "#fca5a5",
+          "#fef2f2"
+        ]
+      },
+      "daylight-canvas": {
+        "role": "neutral",
+        "displayName": "Daylight Canvas",
+        "canonical": "#f2f4f7",
+        "tonalRamp": [
+          "#202630",
+          "#424d5e",
+          "#667488",
+          "#8e9bad",
+          "#b5c0cf",
+          "#dce1e8",
+          "#e9edf2",
+          "#f2f4f7"
+        ]
+      },
+      "daylight-panel": {
+        "role": "neutral",
+        "displayName": "Daylight Panel",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#202630",
+          "#475569",
+          "#64748b",
+          "#94a3b8",
+          "#cbd5e1",
+          "#e2e8f0",
+          "#f8fafc",
+          "#ffffff"
+        ]
+      },
+      "daylight-elevated": {
+        "role": "neutral",
+        "displayName": "Daylight Elevated",
+        "canonical": "#f7f8fa",
+        "tonalRamp": [
+          "#202630",
+          "#445062",
+          "#68768a",
+          "#909db0",
+          "#b8c2d0",
+          "#dce1e8",
+          "#eef1f5",
+          "#f7f8fa"
+        ]
+      },
+      "daylight-ink": {
+        "role": "neutral",
+        "displayName": "Daylight Ink",
+        "canonical": "#202630",
+        "tonalRamp": [
+          "#11151b",
+          "#202630",
+          "#343e4e",
+          "#4e5b70",
+          "#718096",
+          "#9aa6b8",
+          "#cfd6e0",
+          "#f2f4f7"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "brand-title": {
+        "displayName": "Brand Title",
+        "purpose": "Tên thương hiệu mgPhoto trên TopBar."
+      },
+      "modal-heading": {
+        "displayName": "Modal Heading",
+        "purpose": "Tiêu đề hộp thoại Xuất ảnh, Cài đặt, Phím tắt và thẻ trạng thái trống."
+      },
+      "section-heading": {
+        "displayName": "Section Heading",
+        "purpose": "Tiêu đề các nhóm gấp/mở Accordion trong bảng Chỉnh sửa."
+      },
+      "body-control": {
+        "displayName": "Body Control",
+        "purpose": "Nhãn nút bấm, tùy chọn modal và thông báo Toast."
+      },
+      "slider-label": {
+        "displayName": "Slider Label",
+        "purpose": "Nhãn thông số thanh trượt, ô tìm kiếm và danh sách bộ màu."
+      },
+      "micro-label": {
+        "displayName": "Micro Label",
+        "purpose": "Nhãn tab nhỏ, huy hiệu RAW và tiêu đề nhóm phụ."
+      },
+      "tabular-value": {
+        "displayName": "Tabular Value",
+        "purpose": "Chỉ số số học đều cột (EV, %, ms, tỷ lệ zoom) đứng yên khi kéo trượt."
+      }
+    },
+    "shadows": [
+      {
+        "name": "thumb-contrast",
+        "value": "0 1px 4px rgba(0, 0, 0, 0.55)",
+        "purpose": "Tách biệt núm thanh trượt trên dải màu sáng và tối."
+      },
+      {
+        "name": "focus-glow",
+        "value": "0 0 0 3px rgba(59, 130, 246, 0.35)",
+        "purpose": "Phản hồi hover/focus bàn phím quanh núm thanh trượt."
+      },
+      {
+        "name": "floating-bar",
+        "value": "0 10px 15px -3px rgba(0, 0, 0, 0.35), 0 4px 6px -4px rgba(0, 0, 0, 0.25)",
+        "purpose": "Thanh trạng thái đáy, banner chế độ vẽ mặt nạ và thanh cắt ảnh."
+      },
+      {
+        "name": "modal-elevation",
+        "value": "0 25px 50px -12px rgba(0, 0, 0, 0.55)",
+        "purpose": "Hộp thoại Xuất ảnh, Cài đặt, Phím tắt và menu thả xuống."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-studio",
+        "value": "cubic-bezier(0.22, 1, 0.36, 1)",
+        "purpose": "Đường cong giảm tốc gọn gàng chuẩn studio cho mọi chuyển động UI."
+      },
+      {
+        "name": "dur-btn",
+        "value": "120ms",
+        "purpose": "Phản hồi hover và nhấn nút (scale 0.97)."
+      },
+      {
+        "name": "dur-tooltip",
+        "value": "150ms",
+        "purpose": "Chuyển tiếp nhãn chú thích và trạng thái thanh trượt."
+      },
+      {
+        "name": "dur-dropdown",
+        "value": "175ms",
+        "purpose": "Mở menu chuyển Album (mgDropdownIn)."
+      },
+      {
+        "name": "dur-modal",
+        "value": "200ms",
+        "purpose": "Xuất hiện hộp thoại và nền phủ mờ (mgModalIn / mgFadeIn)."
+      },
+      {
+        "name": "dur-panel",
+        "value": "220ms",
+        "purpose": "Chuyển đổi mượt giữa các tab Cơ bản / Nâng cao / Mặt nạ / Tự động."
+      },
+      {
+        "name": "dur-toast",
+        "value": "200ms",
+        "purpose": "Xuất hiện thông báo Toast phía dưới TopBar (mgToastIn)."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "lg",
+        "value": "1024px"
+      },
+      {
+        "name": "xl",
+        "value": "1280px"
+      },
+      {
+        "name": "2xl",
+        "value": "1536px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Hành động chính (Xuất ảnh, Mở thư mục Album, Xác nhận).",
+      "html": "<button class=\"ds-btn-primary\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"/><polyline points=\"7 10 12 15 17 10\"/><line x1=\"12\" y1=\"15\" x2=\"12\" y2=\"3\"/></svg><span>Xuất ảnh</span></button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 8px; border: 1px solid transparent; background: #3b82f6; color: #ffffff; font: 600 12px/1.4 \"Be Vietnam Pro\", \"Segoe UI\", system-ui, sans-serif; white-space: nowrap; cursor: pointer; transition: transform 120ms cubic-bezier(0.22,1,0.36,1), background-color 120ms cubic-bezier(0.22,1,0.36,1); } .ds-btn-primary:hover { background: #2563eb; } .ds-btn-primary:active { transform: scale(0.97); } .ds-btn-primary:focus-visible { outline: 2px solid #3b82f6; outline-offset: 1px; }"
+    },
+    {
+      "name": "Secondary Studio Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Nút thao tác chuẩn trên thanh công cụ và bảng điều khiển.",
+      "html": "<button class=\"ds-btn-secondary\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#60a5fa\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2\"/></svg><span>Mở thư mục</span></button>",
+      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; border: 1px solid #262e3d; background: #1e2530; color: #e5e7eb; font: 500 12px/1.4 \"Be Vietnam Pro\", \"Segoe UI\", system-ui, sans-serif; white-space: nowrap; cursor: pointer; transition: transform 120ms cubic-bezier(0.22,1,0.36,1), background-color 120ms cubic-bezier(0.22,1,0.36,1); } .ds-btn-secondary:hover { background: #262f3d; color: #f3f4f6; } .ds-btn-secondary:active { transform: scale(0.97); } .ds-btn-secondary:focus-visible { outline: 2px solid #3b82f6; outline-offset: 1px; }"
+    },
+    {
+      "name": "AI Action Button",
+      "kind": "button",
+      "refersTo": "button-ai",
+      "description": "Nút kích hoạt Tự động cân chỉnh AI và các tác vụ thông minh.",
+      "html": "<button class=\"ds-btn-ai\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72\"/><path d=\"m14 7 3 3\"/></svg><span>Tự động cân chỉnh ảnh này</span></button>",
+      "css": ".ds-btn-ai { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 12px; border-radius: 8px; border: 1px solid transparent; background: #06b6d4; color: #04232b; font: 700 11.5px/1.35 \"Be Vietnam Pro\", \"Segoe UI\", system-ui, sans-serif; white-space: nowrap; cursor: pointer; transition: transform 120ms cubic-bezier(0.22,1,0.36,1), background-color 120ms cubic-bezier(0.22,1,0.36,1); } .ds-btn-ai:hover { background: #0891b2; } .ds-btn-ai:active { transform: scale(0.97); } .ds-btn-ai:focus-visible { outline: 2px solid #06b6d4; outline-offset: 1px; }"
+    },
+    {
+      "name": "Segmented Tab Switcher",
+      "kind": "nav",
+      "refersTo": "tab-active",
+      "description": "Bộ chuyển 4 tab mở dần tính năng: Cơ bản, Nâng cao, Mặt nạ, Tự động.",
+      "html": "<div class=\"ds-tabs\" role=\"tablist\"><button class=\"ds-tab ds-tab-active\" role=\"tab\" aria-selected=\"true\">Cơ bản</button><button class=\"ds-tab\" role=\"tab\">Nâng cao</button><button class=\"ds-tab\" role=\"tab\">Mặt nạ</button><button class=\"ds-tab ds-tab-ai\" role=\"tab\">Tự động</button></div>",
+      "css": ".ds-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 4px; border-radius: 12px; background: #0d1117; border: 1px solid #262e3d; width: 300px; } .ds-tab { padding: 6px 8px; border-radius: 8px; border: none; background: transparent; color: #9ca3af; font: 500 10.5px/1.3 \"Be Vietnam Pro\", \"Segoe UI\", system-ui, sans-serif; cursor: pointer; transition: background-color 120ms ease, color 120ms ease; } .ds-tab:hover { background: #1e2530; color: #f3f4f6; } .ds-tab-active { background: #3b82f6; color: #ffffff; font-weight: 700; } .ds-tab-active:hover { background: #3b82f6; } .ds-tab-ai { color: #22d3ee; } .ds-tab:focus-visible { outline: 2px solid #3b82f6; outline-offset: 1px; }"
+    },
+    {
+      "name": "Studio Search Input",
+      "kind": "input",
+      "refersTo": "input-field",
+      "description": "Ô tìm nhanh công cụ chỉnh sửa và bộ màu trong bảng công cụ.",
+      "html": "<div class=\"ds-input-wrap\"><svg class=\"ds-input-icon\" width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#6b7280\" stroke-width=\"2\"><circle cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"m21 21-4.3-4.3\"/></svg><input class=\"ds-input\" type=\"text\" placeholder=\"Tìm nhanh: phơi sáng, tương phản, nhiệt độ...\" /></div>",
+      "css": ".ds-input-wrap { position: relative; width: 288px; } .ds-input-icon { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; } .ds-input { width: 100%; box-sizing: border-box; padding: 5px 10px 5px 28px; border-radius: 8px; border: 1px solid #262e3d; background: #0d1117; color: #f3f4f6; font: 400 11px/1.4 \"Be Vietnam Pro\", \"Segoe UI\", system-ui, sans-serif; } .ds-input::placeholder { color: #6b7280; } .ds-input:focus { outline: none; border-color: #3b82f6; }"
+    },
+    {
+      "name": "Color Gradient Slider",
+      "kind": "custom",
+      "description": "Thanh trượt phổ màu đặc trưng của mgPhoto luôn hiển thị dải gradient thực cùng chấm báo đã sửa và ô số đều cột.",
+      "html": "<div class=\"ds-cgs\"><div class=\"ds-cgs-head\"><span class=\"ds-cgs-label\">Nhiệt độ màu <span class=\"ds-cgs-dot\"></span></span><span class=\"ds-cgs-val\">+14</span></div><div class=\"ds-cgs-track\"><span class=\"ds-cgs-center\"></span><span class=\"ds-cgs-thumb\" style=\"left:57%\"></span></div></div>",
+      "css": ".ds-cgs { width: 280px; display: flex; flex-direction: column; gap: 6px; font-family: \"Be Vietnam Pro\", \"Segoe UI\", system-ui, sans-serif; } .ds-cgs-head { display: flex; justify-content: space-between; align-items: center; } .ds-cgs-label { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 500; color: #f3f4f6; } .ds-cgs-dot { width: 6px; height: 6px; border-radius: 9999px; background: #3b82f6; } .ds-cgs-val { font-size: 10.5px; font-weight: 600; color: #f3f4f6; font-variant-numeric: tabular-nums; padding: 2px 4px; border-radius: 4px; } .ds-cgs-track { position: relative; height: 6px; border-radius: 9999px; background: linear-gradient(90deg, #2563eb 0%, #60a5fa 26%, #e5e7eb 50%, #fcd34d 74%, #f59e0b 100%); box-shadow: inset 0 0 0 1px rgba(0,0,0,0.35); } .ds-cgs-center { position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1.5px; background: rgba(255,255,255,0.65); transform: translateX(-50%); } .ds-cgs-thumb { position: absolute; top: 50%; width: 13px; height: 13px; border-radius: 9999px; background: #ffffff; border: 2px solid #0d1117; box-shadow: 0 1px 4px rgba(0,0,0,0.65); transform: translate(-50%, -50%); }"
+    },
+    {
+      "name": "Accordion Section Header",
+      "kind": "card",
+      "description": "Tiêu đề nhóm gấp/mở trong bảng Cơ bản và Nâng cao với chấm trạng thái và huy hiệu.",
+      "html": "<button class=\"ds-acc\" aria-expanded=\"true\"><span class=\"ds-acc-left\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#9ca3af\" stroke-width=\"2\"><path d=\"m6 9 6 6 6-6\"/></svg><span>Màu sắc</span><span class=\"ds-acc-dot\"></span></span><span class=\"ds-acc-badge\">Film Warm</span></button>",
+      "css": ".ds-acc { width: 296px; display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; background: #1a202b; border: none; border-bottom: 1px solid #262e3d; color: #f3f4f6; font: 700 11.5px/1.35 \"Be Vietnam Pro\", \"Segoe UI\", system-ui, sans-serif; cursor: pointer; transition: background-color 120ms ease; } .ds-acc:hover { background: #222a38; } .ds-acc-left { display: inline-flex; align-items: center; gap: 6px; } .ds-acc-dot { width: 6px; height: 6px; border-radius: 9999px; background: #3b82f6; } .ds-acc-badge { padding: 2px 6px; border-radius: 4px; background: #0d1117; border: 1px solid #262e3d; color: #60a5fa; font-size: 10px; font-weight: 600; }"
+    },
+    {
+      "name": "Studio Toast Notification",
+      "kind": "chip",
+      "refersTo": "toast-surface",
+      "description": "Thông báo phản hồi nổi phía dưới TopBar cho trạng thái thành công, cảnh báo hoặc lỗi.",
+      "html": "<div class=\"ds-toast\" role=\"status\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#34d399\" stroke-width=\"2\"><path d=\"M22 11.08V12a10 10 0 1 1-5.93-9.14\"/><polyline points=\"22 4 12 14.01 9 11.01\"/></svg><span>Đã tự động cân chỉnh ảnh trong 142 ms.</span></div>",
+      "css": ".ds-toast { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 12px; background: #10241d; border: 1px solid rgba(16, 185, 129, 0.4); color: #a7f3d0; font: 500 12px/1.35 \"Be Vietnam Pro\", \"Segoe UI\", system-ui, sans-serif; box-shadow: 0 20px 30px -10px rgba(0,0,0,0.55); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Phòng Tối Tinh Gọn (The Calm Darkroom)",
+    "overview": "mgPhoto được thiết kế như một phòng tối kỹ thuật số trầm tĩnh, trung tính và gọn gàng, nơi toàn bộ khung giao diện lùi lại phía sau để nhường sân khấu cho màu sắc và ánh sáng trung thực của bức ảnh. Thay vì phô diễn sự phức tạp kiểu phần mềm công nghiệp nặng hay các dải màu neon trang trí, mỗi bảng điều khiển được tổ chức theo nhịp điệu rõ ràng, mở dần tính năng theo đúng trình tự tư duy của người mới chỉnh ảnh bằng tiếng Việt tự nhiên.\n\nBảng màu giao diện tách bạch rành mạch hai luồng chức năng: xanh dương studio dẫn dắt mọi thao tác chính và trạng thái đang chọn, còn xanh ngọc dịu dành riêng cho các hoạt động xử lý tự động bằng AI, xem thử màu in và đường dẫn mặt nạ cục bộ. Hệ thống kiên quyết loại bỏ hoàn toàn màu tím khỏi giao diện người dùng, tránh các bóng đổ nặng nề trên panel cố định và không bao giờ đưa hiệu ứng chuyển động vào vùng hiển thị ảnh làm sai lệch cảm nhận màu sắc.",
+    "keyCharacteristics": [
+      "Bề mặt tối trung tính không ám sắc (cool neutral slate) giúp mắt đánh giá cân bằng trắng và tông da chính xác ở cả chế độ tối lẫn chế độ sáng.",
+      "Phân tách vai trò màu sắc nghiêm ngặt: xanh dương cho điều khiển thủ công/chính, xanh ngọc cho AI/xem thử/mặt nạ, tuyệt đối không dùng màu tím cho UI.",
+      "Thanh trượt phổ màu trực quan kiểu phòng tối luôn hiển thị dải gradient thực ngay cả tại điểm `0` để người mới đoán trước tác động trước khi kéo.",
+      "Mở dần tính năng (progressive disclosure) qua 4 tab chính (`Cơ bản`, `Nâng cao`, `Mặt nạ`, `Tự động`) và các nhóm gấp/mở gọn gàng.",
+      "Phản hồi tương tác sắc nét, nhanh gọn (`120ms–220ms`, đường cong `cubic-bezier(0.22, 1, 0.36, 1)`) và tôn trọng hoàn toàn tùy chọn giảm chuyển động (`prefers-reduced-motion`)."
+    ],
+    "rules": [
+      {
+        "name": "The Zero-Purple Chrome Rule",
+        "body": "Tuyệt đối không sử dụng bất kỳ sắc tím, tím than hay cánh sen nào (`purple`, `violet`, `fuchsia`, `indigo`, `#8B5CF6`, `#A855F7`, `#9333EA`) cho nút bấm, tab, viền chọn, badge hay gradient giao diện. Ngoại lệ duy nhất là hai kênh màu ảnh học **Tím (Purple)** và **Hồng tím (Magenta)** bên trong Bộ trộn màu HSL vì đó là dữ liệu màu của bức ảnh.",
+        "section": "colors"
+      },
+      {
+        "name": "The Two-Signal Accent Rule",
+        "body": "Xanh dương (`#3b82f6`) chỉ dùng cho ý định chỉnh sửa thủ công và vị trí đang chọn; xanh ngọc (`#06b6d4`) chỉ dùng cho tính năng AI, ống hút chọn màu và công cụ xem thử/mặt nạ. Không bao giờ gộp hai màu này thành gradient hỗn hợp trên cùng một nút bấm.",
+        "section": "colors"
+      },
+      {
+        "name": "The Steady-Number Rule",
+        "body": "Mọi con số cập nhật động (giá trị thanh trượt, tỷ lệ phóng đại, thời gian xử lý GPU, tiến trình xuất hàng loạt) đều áp dụng `tabular-nums` và độ rộng hộp số cố định (`44px` trên thanh trượt) để bố cục đứng yên hoàn toàn khi người dùng kéo mượt ở 60–120 FPS.",
+        "section": "typography"
+      },
+      {
+        "name": "The Quiet-Chrome Depth Rule",
+        "body": "Không bao giờ thêm bóng đổ trên các panel cố định (`TopBar`, `PresetSidebar`, `AdjustPanel`, `Filmstrip`); chỉ dùng chênh lệch sắc độ nền và đường viền `1px` để giữ khung làm việc tĩnh lặng và không tạo cảm giác viền tối giả quanh bức ảnh.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do sử dụng đúng cặp màu nhấn Studio Blue (`#3b82f6`) cho điều khiển chỉnh sửa chính và AI Teal (`#06b6d4`) cho mọi tính năng tự động, ống hút màu, xem thử màu in và đường dẫn mặt nạ.",
+      "Do đặt nhãn tiếng Việt dễ hiểu đi kèm biểu tượng Lucide nhất quán cho mọi hành động chính, và luôn bổ sung `title` giải thích công dụng cho nút chỉ có biểu tượng hoặc thanh trượt.",
+      "Do hiển thị chấm chỉ báo xanh dương (`6px`, `#3b82f6`) cạnh nhãn thông số và tiêu đề nhóm Accordion mỗi khi giá trị khác mặc định, đồng thời hỗ trợ nhấp đúp để đặt lại nhanh.",
+      "Do dùng `tabular-nums` trên toàn bộ chỉ số động (`EV`, `%`, `ms`, kích thước ảnh, tiến độ xuất) và giữ các nút trên thanh công cụ không rớt dòng (`whitespace-nowrap`).",
+      "Do yêu cầu xác nhận rõ ràng trước mọi thao tác hàng loạt (áp toàn bộ album, đặt lại khi bật tùy chọn xác nhận) và luôn tôn trọng chế độ giảm chuyển động (`data-motion='reduced'`).",
+      "Do duy trì cả hai chế độ Tối (`dark`) và Sáng (`light`) thông qua CSS custom properties trong `src/styles/index.css` để thành phần mới tự động thích ứng không bị vỡ tương phản."
+    ],
+    "donts": [
+      "Don't đưa màu tím (`purple`, `violet`, `fuchsia`, `indigo`, `#8B5CF6`, `#A855F7`, `#9333EA`) vào bất kỳ màu nhấn, viền chọn, nút bấm hay gradient giao diện nào — chỉ giữ kênh màu ảnh học Tím và Hồng tím trong Bộ trộn màu HSL.",
+      "Don't phơi bày tên kỹ thuật của mô hình AI hay runtime (`BiSeNet`, `MUSIQ`, `CLIP-IQA+`, `RetinaFace`, `ONNX Runtime`) trong giao diện mặc định; chỉ hiển thị chúng bên trong mục Chẩn đoán nâng cao.",
+      "Don't thêm hiệu ứng chuyển động mờ/co giãn vào bản thân canvas hiển thị ảnh hoặc dùng biểu tượng `Sparkles` giống nhau cho mọi tính năng AI (phân biệt rõ Nhận diện mặt `ScanFace`, Tự động cân chỉnh `WandSparkles`, Phục hồi/Khử nhiễu `ShieldCheck`).",
+      "Don't tự động áp bộ màu chỉ vì người dùng di chuột qua (chỉ xem trước tạm thời không phá hủy và chỉ áp khi bấm chọn), và không bao giờ nhầm lẫn tỷ lệ `Vừa khung (Fit)` với tỷ lệ gốc `100% (1:1 pixel)`.",
+      "Don't thêm bóng đổ nặng vào các panel cố định (`TopBar`, `PresetSidebar`, `AdjustPanel`, `Filmstrip`) làm phá vỡ nền phòng tối phẳng phân tầng sắc độ."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "ca29e68a6dbb24db05478166643bc4639370585aa8190345347bc9492c5a7aad"
+  }
+}

@@ -455,6 +455,21 @@ export const ImageViewport: React.FC = () => {
     const applyLoadedImage = (img: HTMLImageElement, edge: number) => {
       if (!glEngineRef.current) return;
       glEngineRef.current.uploadImage(img);
+      // Vẽ ngay lập tức khung hình đầu tiên sau khi nạp texture để loại bỏ chớp đen 1 frame
+      const st = useAppStore.getState();
+      const curEd = activePhoto ? st.editsByPhoto[activePhoto.id] || EMPTY_EDIT : EMPTY_EDIT;
+      const ms = glEngineRef.current.render(
+        curEd.xmp,
+        curEd.adjust.preset_amount,
+        st.activeLutId ? st.lutStrength : 0,
+        curEd.masks || [],
+        {
+          enabled: st.softProofEnabled,
+          profile: st.softProofProfile,
+          gamutWarning: st.softProofGamutWarning,
+        }
+      );
+      setGpuMs(ms);
       const dims = glEngineRef.current.getUploadedDimensions();
       setUploadedDims(dims);
       setLoadedEdge(edge);
@@ -1097,7 +1112,7 @@ export const ImageViewport: React.FC = () => {
       >
         <div
           ref={stageRef}
-          className={`relative flex items-center justify-center shadow-2xl rounded-md overflow-hidden bg-[#0B0F19] ring-1 ring-white/10 shrink-0 ${
+          className={`mg-keep-dark relative flex items-center justify-center shadow-2xl rounded-md overflow-hidden bg-[#14161A] ring-1 ring-white/10 shrink-0 ${
             isPanning ? '' : 'transition-transform duration-75'
           }`}
           style={{

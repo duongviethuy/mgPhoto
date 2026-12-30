@@ -199,25 +199,25 @@ export const AccordionHeader: React.FC<AccordionHeaderProps> = ({
   <button
     onClick={() => onToggle(id)}
     aria-expanded={isOpen}
-    className="w-full flex items-center justify-between px-3 py-2 bg-[#1A202B] hover:bg-[#222A38] text-left transition-colors"
+    className="w-full flex items-center justify-between px-3.5 py-2.5 bg-[var(--panel-elevated)]/65 hover:bg-[var(--surface-hover)] text-left transition-colors"
   >
-    <span className="flex items-center gap-1.5 text-[11.5px] font-bold text-[#F3F4F6]">
+    <span className="flex items-center gap-2 text-[12px] font-bold text-[var(--text-primary)]">
       {isOpen ? (
-        <ChevronDown className="w-3.5 h-3.5 text-[#9CA3AF]" />
+        <ChevronDown className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
       ) : (
-        <ChevronRight className="w-3.5 h-3.5 text-[#9CA3AF]" />
+        <ChevronRight className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
       )}
       {icon}
       <span>{title}</span>
       {modified && (
         <span
-          className="w-1.5 h-1.5 rounded-full bg-[#3B82F6] shrink-0"
+          className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] shrink-0"
           title="Nhóm này đang có chỉnh sửa"
         />
       )}
     </span>
     {badge && (
-      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#0D1117] border border-[#262E3D] text-[#60A5FA]">
+      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--input-bg)] border border-[var(--border)] text-[#60a5fa]">
         {badge}
       </span>
     )}

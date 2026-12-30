@@ -423,7 +423,7 @@ export const AdvancedAdjustTab: React.FC<AdvancedAdjustTabProps> = ({
                           </button>
 
                           {showPointColorRange && (
-                            <div className="space-y-2 pl-2 border-l-2 border-[#262E3D]">
+                            <div className="space-y-2 p-2.5 rounded-lg bg-[var(--input-bg)] border border-[var(--border)]">
                               <SliderRow
                                 label="Phạm vi sắc độ"
                                 tooltip="Nhỏ để tách màu hẹp chính xác; lớn để chuyển tiếp mượt sang các màu lân cận."
@@ -883,7 +883,7 @@ export const AdvancedAdjustTab: React.FC<AdvancedAdjustTabProps> = ({
                   </label>
 
                   {softProofEnabled && (
-                    <div className="space-y-2 pl-2 border-l-2 border-[#06B6D4]/50">
+                    <div className="space-y-2 p-2.5 rounded-lg bg-[var(--ai-surface)] border border-[var(--ai-border)]">
                       <div className="space-y-1">
                         <label htmlFor="soft-proof-profile" className="text-[10.5px] text-[#9CA3AF] block">
                           Mô phỏng không gian màu đích

@@ -211,6 +211,8 @@ export interface AppStore {
   toastVariant: ToastVariant;
 
   // --- Modals & Tiến trình trực tiếp ---
+  presetSidebarOpen: boolean;
+  activeAdjustTab: 'basic' | 'advanced' | 'masks' | 'ai';
   exportModalOpen: boolean;
   settingsModalOpen: boolean;
   shortcutsModalOpen: boolean;
@@ -327,6 +329,8 @@ export interface AppStore {
   setLutStrength: (v: number) => void;
 
   // --- Actions: Giao diện & Modal ---
+  setPresetSidebarOpen: (v: boolean) => void;
+  setActiveAdjustTab: (tab: 'basic' | 'advanced' | 'masks' | 'ai') => void;
   setCompareMode: (v: boolean) => void;
   setCropMode: (v: boolean) => void;
   setHistogram: (h: HistogramData | null) => void;

@@ -23,7 +23,7 @@ export interface AppPreferences {
 }
 
 export const DEFAULT_PREFERENCES: AppPreferences = {
-  schemaVersion: 1, theme: 'system', uiScale: 100, density: 'comfortable',
+  schemaVersion: 1, theme: 'dark', uiScale: 100, density: 'comfortable',
   reducedMotion: false, tooltips: true, rememberWorkspace: true, showFilmstrip: true,
   showHistogram: true, showFaceBoxes: false, viewerBackground: 'graphite',
   autoFitOnPhotoChange: true, confirmReset: true, autoUpdatePreview: true,

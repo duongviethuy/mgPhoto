@@ -2,42 +2,50 @@
 @tailwind components;
 @tailwind utilities;
 
+/**
+ * Hệ thống biến màu & chuyển động chuẩn của mgPhoto — Lộ Trình Chỉnh Ảnh.
+ * - Chế độ tối mặc định dùng lớp khung men xanh đêm sâu (#0b1220 / #0f1829) kết hợp
+ *   vùng đệm ảnh xám trung tính tuyệt đối (#14161a) để mắt đánh giá cân bằng trắng và màu da chuẩn xác.
+ * - Chế độ sáng dùng tông sứ sáng sạch (#eef2f8 / #ffffff) với cùng hệ màu tín hiệu tuyến.
+ * - Tuyệt đối không dùng màu tím cho giao diện (chỉ bảo toàn kênh màu ảnh HSL Tím & Hồng tím).
+ */
 :root {
-  --app-bg: #0d1117;
-  --panel-bg: #161b22;
-  --panel-elevated: #1e2530;
-  --surface-hover: #262f3d;
-  --border: #262e3d;
-  --border-strong: #364152;
-  --text-primary: #f3f4f6;
-  --text-secondary: #9ca3af;
-  --text-muted: #6b7280;
-  --accent: #3b82f6;
-  --accent-hover: #2563eb;
+  --app-bg: #0b1220;
+  --panel-bg: #0f1829;
+  --panel-elevated: #152138;
+  --surface-hover: #1d2c49;
+  --border: #223352;
+  --border-strong: #324970;
+  --text-primary: #f8fafc;
+  --text-secondary: #9db0cc;
+  --text-muted: #7086a8;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgb(37 99 235 / 18%);
   --ai-accent: #06b6d4;
   --ai-accent-hover: #0891b2;
-  --ai-surface: #11222b;
-  --ai-border: rgb(6 182 212 / 32%);
+  --ai-surface: #0d2534;
+  --ai-border: rgb(6 182 212 / 38%);
   --success: #10b981;
   --warning: #f59e0b;
   --danger: #ef4444;
-  --input-bg: #0d1117;
-  --scrollbar-thumb: #2c3545;
-  --overlay-bg: rgb(8 12 18 / 68%);
-  --viewer-bg: #12161d;
+  --input-bg: #0a111f;
+  --scrollbar-thumb: #273a5c;
+  --overlay-bg: rgb(6 11 22 / 72%);
+  --viewer-bg: #14161a;
   --ui-scale: 1;
 
-  /* Motion Design System */
+  /* Chuyển động chuẩn studio (nhanh, dứt khoát, tôn trọng prefers-reduced-motion) */
   --ease-studio: cubic-bezier(0.22, 1, 0.36, 1);
   --dur-btn: 120ms;
   --dur-tooltip: 150ms;
-  --dur-dropdown: 175ms;
-  --dur-modal: 200ms;
-  --dur-panel: 220ms;
-  --dur-toast: 200ms;
+  --dur-dropdown: 170ms;
+  --dur-modal: 190ms;
+  --dur-panel: 200ms;
+  --dur-toast: 190ms;
   --dur-image: 120ms;
 
-  /* Typography & Radii */
+  /* Hệ bo góc */
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 12px;
@@ -46,25 +54,26 @@
 
 :root[data-theme='light'] {
   color-scheme: light;
-  --app-bg: #f2f4f7;
+  --app-bg: #eef2f8;
   --panel-bg: #ffffff;
-  --panel-elevated: #f7f8fa;
-  --surface-hover: #e9edf2;
-  --border: #dce1e8;
-  --border-strong: #c8d0da;
-  --text-primary: #202630;
-  --text-secondary: #586474;
-  --text-muted: #718096;
+  --panel-elevated: #f4f7fb;
+  --surface-hover: #e5ecf6;
+  --border: #cfd9e8;
+  --border-strong: #b2c2d9;
+  --text-primary: #0f172a;
+  --text-secondary: #475b78;
+  --text-muted: #647896;
   --accent: #2563eb;
   --accent-hover: #1d4ed8;
+  --accent-soft: rgb(37 99 235 / 12%);
   --ai-accent: #0891b2;
   --ai-accent-hover: #0e7490;
   --ai-surface: #ecfeff;
-  --ai-border: rgb(8 145 178 / 30%);
-  --input-bg: #f8fafc;
-  --scrollbar-thumb: #c1cad5;
-  --overlay-bg: rgb(20 29 40 / 40%);
-  --viewer-bg: #e6e9ee;
+  --ai-border: rgb(8 145 178 / 32%);
+  --input-bg: #f8fafd;
+  --scrollbar-thumb: #bcc9dd;
+  --overlay-bg: rgb(15 23 42 / 42%);
+  --viewer-bg: #e4e7ec;
 }
 
 @layer base {
@@ -77,7 +86,17 @@
     overflow: hidden;
     background-color: var(--app-bg);
     color: var(--text-primary);
+    caret-color: var(--accent);
     font-family: 'Be Vietnam Pro', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  }
+
+  ::selection {
+    background-color: rgb(37 99 235 / 35%);
+    color: var(--text-primary);
+  }
+
+  a {
+    text-underline-offset: 3px;
   }
 
   #root {
@@ -89,25 +108,62 @@
   }
 }
 
-/* Legacy Tailwind color literals map to semantic surfaces in Light mode. This
-   keeps older image-workflow components readable while they migrate to tokens. */
-:root[data-theme='light'] [class*='bg-[#0D1117]']:not(.mg-keep-dark),
-:root[data-theme='light'] [class*='bg-[#0d1117]']:not(.mg-keep-dark),
-:root[data-theme='light'] [class*='bg-[#0B0F19]']:not(.mg-keep-dark),
-:root[data-theme='light'] [class*='bg-[#0b0f19]']:not(.mg-keep-dark) { background-color: var(--input-bg) !important; }
-:root[data-theme='light'] [class*='bg-[#12161D]']:not(.mg-keep-dark),
-:root[data-theme='light'] [class*='bg-[#12161d]']:not(.mg-keep-dark) { background-color: var(--viewer-bg) !important; }
-:root[data-theme='light'] [class*='bg-[#161B22]']:not(.mg-keep-dark),
-:root[data-theme='light'] [class*='bg-[#161b22]']:not(.mg-keep-dark) { background-color: var(--panel-bg) !important; }
-:root[data-theme='light'] [class*='bg-[#1E2530]']:not(.mg-keep-dark),
-:root[data-theme='light'] [class*='bg-[#1e2530]']:not(.mg-keep-dark),
-:root[data-theme='light'] [class*='bg-[#1A202B]']:not(.mg-keep-dark),
-:root[data-theme='light'] [class*='bg-[#222A38]']:not(.mg-keep-dark) { background-color: var(--panel-elevated) !important; }
-:root[data-theme='light'] [class*='bg-[#262F3D]']:not(.mg-keep-dark),
-:root[data-theme='light'] [class*='bg-[#262E3D]']:not(.mg-keep-dark),
-:root[data-theme='light'] [class*='bg-[#364152]']:not(.mg-keep-dark) { background-color: var(--surface-hover) !important; }
-:root[data-theme='light'] [class*='bg-[#11222B]']:not(.mg-keep-dark),
-:root[data-theme='light'] [class*='bg-[#11222b]']:not(.mg-keep-dark) { background-color: var(--ai-surface) !important; }
+/* Ánh xạ đồng nhất các lớp bề mặt cũ về hệ biến mới ở cả chế độ Tối và Sáng
+   (chỉ áp dụng cho lớp nền cố định, không ghi đè hover:/focus: trên ô số trong suốt). */
+[class~='bg-[#0D1117]']:not(.mg-keep-dark),
+[class~='bg-[#0d1117]']:not(.mg-keep-dark),
+[class~='bg-[#0B0F19]']:not(.mg-keep-dark),
+[class~='bg-[#0b0f19]']:not(.mg-keep-dark) {
+  background-color: var(--input-bg) !important;
+}
+[class~='bg-[#12161D]']:not(.mg-keep-dark),
+[class~='bg-[#12161d]']:not(.mg-keep-dark) {
+  background-color: var(--viewer-bg) !important;
+}
+[class~='bg-[#161B22]']:not(.mg-keep-dark),
+[class~='bg-[#161b22]']:not(.mg-keep-dark) {
+  background-color: var(--panel-bg) !important;
+}
+[class~='bg-[#1E2530]']:not(.mg-keep-dark),
+[class~='bg-[#1e2530]']:not(.mg-keep-dark),
+[class~='bg-[#1A202B]']:not(.mg-keep-dark),
+[class~='bg-[#222A38]']:not(.mg-keep-dark) {
+  background-color: var(--panel-elevated) !important;
+}
+[class~='bg-[#262F3D]']:not(.mg-keep-dark),
+[class~='bg-[#262E3D]']:not(.mg-keep-dark),
+[class~='bg-[#364152]']:not(.mg-keep-dark) {
+  background-color: var(--surface-hover) !important;
+}
+[class~='bg-[#11222B]']:not(.mg-keep-dark),
+[class~='bg-[#11222b]']:not(.mg-keep-dark) {
+  background-color: var(--ai-surface) !important;
+}
+[class~='border-[#262E3D]']:not(.mg-keep-dark),
+[class~='border-[#364152]']:not(.mg-keep-dark),
+[class~='border-[#4B5563]']:not(.mg-keep-dark) {
+  border-color: var(--border) !important;
+}
+[class~='text-[#F3F4F6]']:not(.mg-keep-dark),
+[class~='text-[#E5E7EB]']:not(.mg-keep-dark),
+[class~='text-[#D1D5DB]']:not(.mg-keep-dark) {
+  color: var(--text-primary) !important;
+}
+[class~='text-[#9CA3AF]']:not(.mg-keep-dark) {
+  color: var(--text-secondary) !important;
+}
+[class~='text-[#6B7280]']:not(.mg-keep-dark) {
+  color: var(--text-muted) !important;
+}
+[class~='hover:bg-[#262F3D]']:hover,
+[class~='hover:bg-[#1E2530]']:hover {
+  background-color: var(--surface-hover) !important;
+}
+[class~='focus:bg-[#0D1117]']:focus {
+  background-color: var(--input-bg) !important;
+}
+
+/* Điều chỉnh tương phản chữ màu nhấn trên chế độ Sáng */
 :root[data-theme='light'] [class*='bg-[#162120]']:not(.mg-keep-dark) { background-color: #ecfdf5 !important; }
 :root[data-theme='light'] [class*='bg-[#1E3A5F]']:not(.mg-keep-dark) { background-color: #dbeafe !important; }
 :root[data-theme='light'] [class*='hover:bg-[#1E3A5F]']:hover { background-color: #bfdbfe !important; }
@@ -115,20 +171,17 @@
   background-image: linear-gradient(to bottom right, #f1f5f9, #e2e8f0, #cbd5e1) !important;
 }
 :root[data-theme='light'] [class*='bg-[#F3F4F6]'][class*='text-[#0D1117]'] {
-  background-color: #1f2937 !important;
+  background-color: #0f172a !important;
   color: #ffffff !important;
-  border-color: #1f2937 !important;
+  border-color: #0f172a !important;
 }
-:root[data-theme='light'] [class*='text-[#F3F4F6]']:not(.mg-keep-dark),
-:root[data-theme='light'] [class*='text-[#E5E7EB]']:not(.mg-keep-dark),
-:root[data-theme='light'] [class*='text-[#D1D5DB]']:not(.mg-keep-dark) { color: var(--text-primary) !important; }
-:root[data-theme='light'] [class*='text-[#9CA3AF]']:not(.mg-keep-dark) { color: var(--text-secondary) !important; }
-:root[data-theme='light'] [class*='text-[#6B7280]']:not(.mg-keep-dark) { color: var(--text-muted) !important; }
 :root[data-theme='light'] [class*='text-cyan-200'],
 :root[data-theme='light'] [class*='text-cyan-300'],
 :root[data-theme='light'] [class*='text-cyan-400'],
 :root[data-theme='light'] [class*='text-[#06B6D4]'],
-:root[data-theme='light'] [class*='text-[#22D3EE]'] { color: #0e7490 !important; }
+:root[data-theme='light'] [class*='text-[#22D3EE]'],
+:root[data-theme='light'] [class*='text-[#7DD3FC]'],
+:root[data-theme='light'] [class*='text-[#A5F3FC]'] { color: #0e7490 !important; }
 :root[data-theme='light'] [class*='text-emerald-300'],
 :root[data-theme='light'] [class*='text-emerald-400'] { color: #047857 !important; }
 :root[data-theme='light'] [class*='text-amber-300'] { color: #b45309 !important; }
@@ -137,75 +190,112 @@
 :root[data-theme='light'] [class*='text-[#60A5FA]'],
 :root[data-theme='light'] [class*='text-[#93C5FD]'],
 :root[data-theme='light'] [class*='text-[#DBEAFE]'] { color: #1d4ed8 !important; }
-:root[data-theme='light'] [class*='border-[#262E3D]']:not(.mg-keep-dark),
-:root[data-theme='light'] [class*='border-[#364152]']:not(.mg-keep-dark),
-:root[data-theme='light'] [class*='border-[#4B5563]']:not(.mg-keep-dark) { border-color: var(--border) !important; }
-:root[data-theme='light'] [class*='hover:bg-[#262F3D]']:hover,
-:root[data-theme='light'] [class*='hover:bg-[#1E2530]']:hover { background-color: var(--surface-hover) !important; }
-:root[data-theme='light'] [aria-label='mgPhoto Logo'] { color: #202630 !important; }
+:root[data-theme='light'] [aria-label='mgPhoto Logo'] { color: #0f172a !important; }
 :root[data-theme='light'] .mg-keep-dark [aria-label='mgPhoto Logo'] { color: #ffffff !important; }
 :root[data-theme='light'] input[type='range'].studio-slider { background: #cbd5e1; }
 :root[data-theme='light'] input[type='range'].studio-slider:hover { background: #94a3b8; }
-:root[data-theme='light'] select option { background-color: #ffffff; color: #202630; }
-:root[data-theme='dark'] select option { background-color: #161b22; color: #f3f4f6; }
-:root[data-motion='reduced'] *, :root[data-motion='reduced'] *::before, :root[data-motion='reduced'] *::after {
-  animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
-  scroll-behavior: auto !important; transition-duration: 0.01ms !important;
+:root[data-theme='light'] select option { background-color: #ffffff; color: #0f172a; }
+:root[data-theme='dark'] select option { background-color: #0f1829; color: #f8fafc; }
+
+:root[data-motion='reduced'] *,
+:root[data-motion='reduced'] *::before,
+:root[data-motion='reduced'] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  scroll-behavior: auto !important;
+  transition-duration: 0.01ms !important;
 }
-:root[data-viewer-background='dark'] .mg-photo-viewer { background-color: #111318 !important; }
-:root[data-viewer-background='graphite'] .mg-photo-viewer { background-color: #24282f !important; }
-:root[data-viewer-background='medium'] .mg-photo-viewer { background-color: #747b84 !important; }
-:root[data-viewer-background='light'] .mg-photo-viewer { background-color: #e6e9ee !important; }
+
+/* 4 mức nền trung tính cho vùng xem ảnh để kiểm tra phơi sáng & viền ảnh chuẩn xác */
+:root[data-viewer-background='dark'] .mg-photo-viewer { background-color: #111317 !important; }
+:root[data-viewer-background='graphite'] .mg-photo-viewer { background-color: #1a1d22 !important; }
+:root[data-viewer-background='medium'] .mg-photo-viewer { background-color: #6d737c !important; }
+:root[data-viewer-background='light'] .mg-photo-viewer { background-color: #e4e7ec !important; }
 :root[data-density='compact'] .settings-row { padding-block: 0.45rem; }
 :root[data-tooltips='false'] [title] { pointer-events: auto; }
 
-/* Custom Dark Studio range sliders */
+/* Thanh lộ trình 4 bước (Signature Wayfinding Route) */
+.mg-route-track {
+  background-color: var(--input-bg);
+  border: 1px solid var(--border);
+}
+
+.mg-route-connector {
+  width: 18px;
+  height: 2px;
+  border-radius: 9999px;
+  background-color: var(--border-strong);
+  transition: background-color 180ms var(--ease-studio);
+}
+
+.mg-route-connector[data-lit='true'] {
+  background-color: var(--success);
+}
+
+/* Đường gạch chân chỉ báo tab đang chọn kiểu bảng chỉ dẫn tuyến */
+.mg-tab-underline {
+  position: relative;
+}
+.mg-tab-underline[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 0;
+  height: 2.5px;
+  border-radius: 9999px 9999px 0 0;
+  background-color: var(--accent);
+}
+.mg-tab-underline[data-tone='ai'][aria-selected='true']::after {
+  background-color: var(--ai-accent);
+}
+
+/* Thanh trượt phạm vi chuẩn studio */
 input[type='range'].studio-slider {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 4px;
+  height: 5px;
   border-radius: 9999px;
-  background: #2b3444;
+  background: #233454;
   outline: none;
   cursor: pointer;
   transition: background 0.15s ease;
 }
 
 input[type='range'].studio-slider:hover {
-  background: #3b475c;
+  background: #324970;
 }
 
 input[type='range'].studio-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
-  background: #f8fafc;
-  border: 2px solid #3b82f6;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+  background: #ffffff;
+  border: 2px solid var(--accent);
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.45);
   cursor: pointer;
-  transition: transform 0.12s ease, box-shadow 0.12s ease;
+  transition: transform 0.12s var(--ease-studio), box-shadow 0.12s ease;
 }
 
 input[type='range'].studio-slider::-webkit-slider-thumb:hover {
   transform: scale(1.14);
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.35);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.32);
 }
 
-/* Focus & hover states for ColorGradientSlider native range input */
 input[type='range'].color-gradient-range:focus-visible + div {
   transform: translate(-50%, -50%) scale(1.18);
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.5), 0 1px 4px rgba(0, 0, 0, 0.65);
-  border-color: #3b82f6;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.48), 0 2px 5px rgba(0, 0, 0, 0.6);
+  border-color: var(--accent);
 }
 
 input[type='range'].color-gradient-range:hover + div {
   transform: translate(-50%, -50%) scale(1.12);
 }
 
-/* Thin Dark Studio scrollbars */
+/* Thanh cuộn mảnh đồng bộ bảng màu */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -221,7 +311,7 @@ input[type='range'].color-gradient-range:hover + div {
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #425066;
+  background: var(--border-strong);
 }
 
 /* ================= MOTION DESIGN SYSTEM ================= */
@@ -233,7 +323,7 @@ input[type='range'].color-gradient-range:hover + div {
 @keyframes mgModalIn {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.98);
+    transform: translateY(6px) scale(0.985);
   }
   to {
     opacity: 1;
@@ -255,7 +345,7 @@ input[type='range'].color-gradient-range:hover + div {
 @keyframes mgToastIn {
   from {
     opacity: 0;
-    transform: translate(-50%, 8px) scale(0.98);
+    transform: translate(-50%, 6px) scale(0.98);
   }
   to {
     opacity: 1;

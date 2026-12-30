@@ -1,12 +1,14 @@
 /**
- * UI & Modals Slice — Quản lý trạng thái giao diện chung: so sánh Trước/Sau,
- * chế độ Cắt ảnh (Crop), biểu đồ sáng Histogram, thông báo Toast, các hộp thoại
- * (Xuất ảnh, Cài đặt, Phím tắt) và sự kiện tiến trình trực tiếp.
+ * UI & Modals Slice — Quản lý trạng thái giao diện chung: đóng/mở cột Bộ màu,
+ * tab chỉnh sửa đang hoạt động (liên kết trực tiếp với Lộ trình 4 bước trên TopBar),
+ * so sánh Trước/Sau, chế độ Cắt ảnh, Histogram, Toast và các hộp thoại.
  */
 import { SliceCreator, ToastVariant } from './types';
 
 export type UiSlice = Pick<
   import('./types').AppStore,
+  | 'presetSidebarOpen'
+  | 'activeAdjustTab'
   | 'compareMode'
   | 'cropMode'
   | 'histogram'
@@ -17,6 +19,8 @@ export type UiSlice = Pick<
   | 'shortcutsModalOpen'
   | 'exportProgress'
   | 'autoDevelopProgress'
+  | 'setPresetSidebarOpen'
+  | 'setActiveAdjustTab'
   | 'setCompareMode'
   | 'setCropMode'
   | 'setHistogram'
@@ -29,6 +33,8 @@ export type UiSlice = Pick<
 >;
 
 export const createUiSlice: SliceCreator<UiSlice> = (set, get) => ({
+  presetSidebarOpen: true,
+  activeAdjustTab: 'basic',
   compareMode: false,
   cropMode: false,
   histogram: null,
@@ -41,6 +47,8 @@ export const createUiSlice: SliceCreator<UiSlice> = (set, get) => ({
   exportProgress: null,
   autoDevelopProgress: null,
 
+  setPresetSidebarOpen: (v) => set({ presetSidebarOpen: v }),
+  setActiveAdjustTab: (tab) => set({ activeAdjustTab: tab }),
   setCompareMode: (v) => set({ compareMode: v }),
 
   setCropMode: (v) =>

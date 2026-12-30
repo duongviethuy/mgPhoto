@@ -43,8 +43,6 @@ export default function App() {
   const showToast = useAppStore((s) => s.showToast);
 
   const [dragOver, setDragOver] = useState(false);
-  const [splashVisible, setSplashVisible] = useState(true);
-  const [splashFading, setSplashFading] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(() => readSynchronousPreferences().reducedMotion);
 
   useEffect(() => {
@@ -63,16 +61,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [shortcutsModalOpen, setShortcutsModalOpen]);
 
-  // Keep branded startup splash visible briefly so logo & tagline always appear smoothly on launch
-  useEffect(() => {
-    if (!backendReady) return;
-    const fadeTimer = setTimeout(() => setSplashFading(true), 950);
-    const hideTimer = setTimeout(() => setSplashVisible(false), 1350);
-    return () => {
-      clearTimeout(fadeTimer);
-      clearTimeout(hideTimer);
-    };
-  }, [backendReady]);
+  // Vào thẳng không gian làm việc ngay khi backend sẵn sàng (không giữ màn hình chờ giả tạo)
 
   // Boot: wait for local Python engine, load saved preset folder, combos, and AI models catalog
   useEffect(() => {
@@ -213,16 +202,16 @@ export default function App() {
 
   if (!backendReady) {
     return (
-      <div className="mg-keep-dark h-full w-full bg-[#0B0F19] flex flex-col items-center justify-center gap-5 text-center select-none">
+      <div className="mg-keep-dark h-full w-full bg-[#0B1220] flex flex-col items-center justify-center gap-5 text-center select-none">
         <div className="relative flex flex-col items-center gap-3">
-          <div className="w-40 h-40 rounded-3xl bg-white/[0.03] border border-white/10 shadow-2xl flex items-center justify-center p-4">
+          <div className="w-36 h-36 rounded-3xl bg-[#0F1829] border border-[#243454] shadow-2xl flex items-center justify-center p-4">
             <MgPhotoLogo variant="full" className="w-full h-full text-white" />
           </div>
-          <div className="text-xs font-medium tracking-[0.22em] uppercase text-slate-300">
+          <div className="text-xs font-medium tracking-[0.22em] uppercase text-[#9DB0CC]">
             See More. Create Better.
           </div>
         </div>
-        <div className="flex items-center gap-2 text-xs text-slate-400">
+        <div className="flex items-center gap-2 text-xs text-[#9DB0CC]">
           <Loader2 className="w-4 h-4 text-[#06B6D4] animate-spin" />
           <span>Đang khởi động lõi xử lý ảnh và AI cục bộ...</span>
         </div>
@@ -286,7 +275,7 @@ export default function App() {
 
   return (
     <div
-      className={`h-full w-full flex flex-col bg-[#0D1117] text-[#F3F4F6] overflow-hidden relative ${reducedMotion ? '[&_*]:!transition-none [&_*]:!animate-none' : ''}`}
+      className={`h-full w-full flex flex-col bg-[var(--app-bg)] text-[var(--text-primary)] overflow-hidden relative ${reducedMotion ? '[&_*]:!transition-none [&_*]:!animate-none' : ''}`}
       onDragOver={(e) => {
         e.preventDefault();
         setDragOver(true);
@@ -328,22 +317,6 @@ export default function App() {
             <div className="text-xs text-[#9CA3AF]">
               Hỗ trợ JPEG, PNG, WebP và ảnh RAW (CR2, CR3, NEF, ARW, DNG...)
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Branded Startup Splash Overlay (smooth fade-out once engine is ready) */}
-      {splashVisible && (
-        <div
-          className={`mg-keep-dark fixed inset-0 z-[100] bg-[#0B0F19] flex flex-col items-center justify-center gap-4 text-center select-none transition-opacity duration-400 ${
-            splashFading ? 'opacity-0 pointer-events-none' : 'opacity-100'
-          }`}
-        >
-          <div className="w-44 h-44 rounded-3xl bg-white/[0.04] border border-white/10 shadow-2xl flex items-center justify-center p-4">
-            <MgPhotoLogo variant="full" className="w-full h-full text-white" />
-          </div>
-          <div className="text-xs font-medium tracking-[0.22em] uppercase text-slate-300">
-            See More. Create Better.
           </div>
         </div>
       )}
